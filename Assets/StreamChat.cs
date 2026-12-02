@@ -52,6 +52,14 @@ public sealed class StreamChat : MonoBehaviour
         public bool HasDonationPosition;
         public Vector2 DonationPosition;
         public bool LivePaused;
+        public bool HasAiSettings;
+        public bool AiEnabled;
+        public AiProviderKind AiProvider;
+        public string AiBaseUrl;
+        public string AiModel;
+        public AiChatMode AiChatMode;
+        public int AiSampleIntervalSeconds;
+        public AiProviderEntry[] AiProviderEntries;
     }
 
     [Header("Donations")]
@@ -100,7 +108,15 @@ public sealed class StreamChat : MonoBehaviour
 #endif
     private Vector2Int uiViewportSize;
     private StreamSettingsMenu settingsMenu;
-    private GeminiGameAnalysis gemini;
+    private AiGameAnalysis aiAnalysis;
+    private readonly Dictionary<AiProviderKind, AiProviderEntry> aiProviderEntries =
+        new Dictionary<AiProviderKind, AiProviderEntry>();
+    private bool aiEnabled;
+    private AiProviderKind aiProvider = AiProviderKind.Gemini;
+    private string aiBaseUrl = AiProviderConfig.GetPreset(AiProviderKind.Gemini).DefaultBaseUrl;
+    private string aiModel = AiProviderConfig.GetPreset(AiProviderKind.Gemini).DefaultModel;
+    private AiChatMode aiChatMode = AiChatMode.SelectExisting;
+    private int aiSampleIntervalSeconds = AiProviderConfig.DefaultSampleIntervalSeconds;
     private bool chatAtBottom;
     private bool chatDebugEnabled;
     private double nextDebugRefresh;
@@ -148,12 +164,25 @@ public sealed class StreamChat : MonoBehaviour
             activityGraphGap = -activityGraph.rectTransform.anchoredPosition.y;
         }
         controls.gameObject.SetActive(chatDebugEnabled);
-        gemini = new GeminiGameAnalysis(this);
-        gemini.RestoreKey();
+        aiAnalysis = new AiGameAnalysis(this);
+        aiAnalysis.Restore(aiProvider, aiBaseUrl, aiModel, aiChatMode, aiSampleIntervalSeconds,
+            savedSettings.HasAiSettings && aiEnabled);
+        aiEnabled = aiAnalysis.IsEnabled;
+        var aiCallbacks = new AiSettingsCallbacks
+        {
+            OpenAiSettings = OpenAiSettingsForm,
+            StepProvider = StepAiProvider,
+            SaveAndConnect = SaveAndConnectAi,
+            DisableAndClearKey = DisableAndClearAiKey,
+            FetchModels = aiAnalysis.FetchModels,
+            CancelModelFetch = aiAnalysis.CancelModelFetch,
+            ChangeChatMode = ChangeAiChatMode,
+            StepSampleInterval = StepAiSampleInterval
+        };
         settingsMenu = new StreamSettingsMenu(controls.font, ToggleLive, Application.Quit, ToggleChatPosition,
             ToggleBackground, ChangeTextColor, ChangeFontSize, ChangeUiScale, ChangeDonationScale, ChangeChatActivity,
             EditChatArea, ReloadChat, TestDonation, SaveChatArea, CancelChatArea, ReturnToSettings, EditDonationPosition,
-            SaveDonationPosition, CloseDonationEditor, gemini.SetKey, ChangeChatTextStyle, ToggleChatDebug);
+            SaveDonationPosition, CloseDonationEditor, aiCallbacks, ChangeChatTextStyle, ToggleChatDebug);
         ApplyUiScale();
         ReloadChat();
 
@@ -169,9 +198,12 @@ public sealed class StreamChat : MonoBehaviour
         ReadControls();
         DismissSettingsOnOutsideClick();
         double now = Time.unscaledTimeAsDouble;
-        GeminiAssessment visualAssessment = gemini.Tick(isLive ? simulation : null);
-        if (settingsMenu.IsEditingGemini)
-            settingsMenu.SetGeminiStatus(gemini.ConnectionStatus, gemini.Status);
+        AiAssessment visualAssessment = aiAnalysis.Tick(isLive ? simulation : null);
+        if (settingsMenu.IsEditingAi)
+        {
+            settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+                aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+        }
         if (isLive)
         {
             chatTime += Time.unscaledDeltaTime;
@@ -255,7 +287,7 @@ public sealed class StreamChat : MonoBehaviour
 
     private void OnDestroy()
     {
-        gemini?.Stop();
+        aiAnalysis?.Stop();
         settingsMenu?.Destroy();
     }
 
@@ -305,7 +337,7 @@ public sealed class StreamChat : MonoBehaviour
         RefreshMenu();
     }
 
-    private void RefreshChatDebug(GeminiAssessment assessment, float activity)
+    private void RefreshChatDebug(AiAssessment assessment, float activity)
     {
         const float gap = 12f;
         const float preferredWidth = 240f;
@@ -323,10 +355,13 @@ public sealed class StreamChat : MonoBehaviour
         if (debugRect.sizeDelta.x != width)
             debugRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
         string activityText = isLive ? $"활성화율 {Mathf.RoundToInt(activity * 100f)}%" : "활성화율 0% · 일시정지";
-        string currentStatus = assessment?.HasScores == true ? "감정 점수 적용 중"
-            : gemini.Status.Length > 0 ? gemini.Status : "감정 점수 대기 중";
-        controls.text = $"{activityText}\n{gemini.ConnectionStatus}\n{currentStatus}\n"
-            + $"{gemini.LastRequest}\n{gemini.LastResponse}";
+        string modeLabel = aiChatMode == AiChatMode.GenerateWithAi ? "AI 직접 생성" : "기존 문구 선택";
+        string currentStatus = assessment?.HasGeneratedMessages == true ? assessment.GeneratedSummary()
+            : assessment?.HasScores == true ? "감정 점수 적용 중"
+            : aiAnalysis.Status.Length > 0 ? aiAnalysis.Status : "분석 대기 중";
+        controls.text = $"{activityText} · {modeLabel} ({aiSampleIntervalSeconds}초)\n"
+            + $"{aiAnalysis.ConnectionStatus}\n{currentStatus}\n"
+            + $"{aiAnalysis.LastRequest}\n{aiAnalysis.LastResponse}";
 
         float graphSpace = 0f;
         if (activityGraph != null && activityGraphSize.x > 0f && activityGraphSize.y > 0f)
@@ -447,7 +482,15 @@ public sealed class StreamChat : MonoBehaviour
             ChatActivity = chatActivity,
             HasDonationPosition = true,
             DonationPosition = donationPosition,
-            LivePaused = !isLive
+            LivePaused = !isLive,
+            HasAiSettings = true,
+            AiEnabled = aiEnabled,
+            AiProvider = aiProvider,
+            AiBaseUrl = aiBaseUrl,
+            AiModel = aiModel,
+            AiChatMode = aiChatMode,
+            AiSampleIntervalSeconds = aiSampleIntervalSeconds,
+            AiProviderEntries = ExportAiProviderEntries()
         };
     }
 
@@ -478,6 +521,20 @@ public sealed class StreamChat : MonoBehaviour
         if (settings.HasDonationPosition)
             donationPosition = new Vector2(Mathf.Clamp01(settings.DonationPosition.x),
                 Mathf.Clamp01(settings.DonationPosition.y));
+        if (settings.HasAiSettings)
+        {
+            aiEnabled = settings.AiEnabled;
+            aiProvider = AiProviderConfig.ClampProvider(settings.AiProvider);
+            AiProviderPreset preset = AiProviderConfig.GetPreset(aiProvider);
+            aiBaseUrl = string.IsNullOrWhiteSpace(settings.AiBaseUrl) ? preset.DefaultBaseUrl : settings.AiBaseUrl.Trim();
+            aiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? preset.DefaultModel : settings.AiModel.Trim();
+            aiChatMode = AiProviderConfig.ClampChatMode(settings.AiChatMode);
+            aiSampleIntervalSeconds = AiProviderConfig.NormalizeSampleInterval(settings.AiSampleIntervalSeconds);
+            aiProviderEntries.Clear();
+            foreach (AiProviderEntry entry in settings.AiProviderEntries ?? Array.Empty<AiProviderEntry>())
+                aiProviderEntries[AiProviderConfig.ClampProvider(entry.Provider)] = entry;
+            StoreAiProviderEntry(aiProvider, aiBaseUrl, aiModel);
+        }
         ApplyAppearance();
         RenderChat();
     }
@@ -550,11 +607,118 @@ public sealed class StreamChat : MonoBehaviour
 
     private void CloseSettings()
     {
-        if (settingsMenu.IsEditingGemini)
-            settingsMenu.SetGeminiEditing(false);
+        if (settingsMenu.IsPickingAiModel)
+            settingsMenu.SetAiModelPicking(false);
+        if (settingsMenu.IsEditingAi)
+            settingsMenu.SetAiEditing(false);
         if (settingsMenu.IsEditingChatText)
             settingsMenu.SetChatTextEditing(false);
         settingsMenu.IsOpen = false;
+    }
+
+    private void OpenAiSettingsForm()
+    {
+        GetAiProviderEntry(aiProvider, out string baseUrl, out string model);
+        settingsMenu.LoadAiProviderForm(aiProvider, baseUrl, model, AiKeyStore.HasKey(aiProvider));
+        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+            aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+    }
+
+    private void StepAiProvider(AiProviderKind currentProvider, string currentBaseUrl, string currentModel, int direction)
+    {
+        StoreAiProviderEntry(currentProvider, currentBaseUrl, currentModel);
+        AiProviderKind next = AiProviderConfig.StepProvider(currentProvider, direction);
+        GetAiProviderEntry(next, out string baseUrl, out string model);
+        settingsMenu.LoadAiProviderForm(next, baseUrl, model, AiKeyStore.HasKey(next));
+    }
+
+    private (bool ok, string baseUrl, string model) SaveAndConnectAi(AiProviderKind provider, string baseUrl,
+        string model, string apiKey)
+    {
+        bool ok = aiAnalysis.ConfigureAndConnect(provider, baseUrl, model, apiKey,
+            out string resolvedBaseUrl, out string resolvedModel);
+        if (ok)
+        {
+            aiEnabled = true;
+            aiProvider = provider;
+            aiBaseUrl = resolvedBaseUrl;
+            aiModel = resolvedModel;
+            StoreAiProviderEntry(provider, resolvedBaseUrl, resolvedModel);
+            SaveSettings();
+        }
+        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+            aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+        return (ok, resolvedBaseUrl, resolvedModel);
+    }
+
+    private bool DisableAndClearAiKey(AiProviderKind provider)
+    {
+        bool cleared = aiAnalysis.DisableAndClearKey(provider);
+        aiEnabled = false;
+        SaveSettings();
+        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+            aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+        return cleared;
+    }
+
+    private void ChangeAiChatMode(AiChatMode mode)
+    {
+        AiChatMode clamped = AiProviderConfig.ClampChatMode(mode);
+        if (aiChatMode == clamped)
+            return;
+
+        aiChatMode = clamped;
+        aiAnalysis.SetChatMode(aiChatMode);
+        SaveSettings();
+        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+            aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+    }
+
+    private void StepAiSampleInterval(int direction)
+    {
+        int next = AiProviderConfig.StepSampleInterval(aiSampleIntervalSeconds, direction);
+        if (next == aiSampleIntervalSeconds)
+            return;
+
+        aiSampleIntervalSeconds = next;
+        aiAnalysis.SetSampleInterval(aiSampleIntervalSeconds);
+        SaveSettings();
+        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+            aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+    }
+
+    private void StoreAiProviderEntry(AiProviderKind provider, string baseUrl, string model)
+    {
+        AiProviderKind key = AiProviderConfig.ClampProvider(provider);
+        aiProviderEntries[key] = new AiProviderEntry
+        {
+            Provider = key,
+            BaseUrl = baseUrl?.Trim() ?? string.Empty,
+            Model = model?.Trim() ?? string.Empty
+        };
+    }
+
+    private void GetAiProviderEntry(AiProviderKind provider, out string baseUrl, out string model)
+    {
+        AiProviderKind key = AiProviderConfig.ClampProvider(provider);
+        AiProviderPreset preset = AiProviderConfig.GetPreset(key);
+        if (aiProviderEntries.TryGetValue(key, out AiProviderEntry entry))
+        {
+            baseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? preset.DefaultBaseUrl : entry.BaseUrl;
+            model = string.IsNullOrWhiteSpace(entry.Model) ? preset.DefaultModel : entry.Model;
+            return;
+        }
+        baseUrl = preset.DefaultBaseUrl;
+        model = preset.DefaultModel;
+    }
+
+    private AiProviderEntry[] ExportAiProviderEntries()
+    {
+        var entries = new AiProviderEntry[aiProviderEntries.Count];
+        int i = 0;
+        foreach (AiProviderEntry entry in aiProviderEntries.Values)
+            entries[i++] = entry;
+        return entries;
     }
 
     private void TestDonation()
