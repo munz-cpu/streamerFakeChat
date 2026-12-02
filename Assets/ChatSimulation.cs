@@ -128,6 +128,7 @@ internal sealed class ChatSimulation
     public float Activity => tempo.Activity;
     public GeminiSituation[] GeminiSituations { get; }
     public bool UsesGeminiReactions { get; }
+    public AiAssessment DefaultEmotionAssessment { get; }
     public string[] StyleSamples { get; }
 
     private ChatSimulation(Viewer[] viewers, MessageGroups messages, string[] gameExecutables,
@@ -141,6 +142,8 @@ internal sealed class ChatSimulation
         this.tempo = tempo;
         GeminiSituations = geminiSituations;
         UsesGeminiReactions = usesGeminiReactions;
+        if (usesGeminiReactions)
+            DefaultEmotionAssessment = new AiAssessment(geminiSituations, new int[geminiSituations.Length]);
         StyleSamples = styleSamples;
         hasOpening = messages.opening.Length > 0 || Array.Exists(viewers, viewer => viewer.Messages?.opening.Length > 0);
     }
@@ -254,14 +257,15 @@ internal sealed class ChatSimulation
             return false;
 
         Situation situation = CurrentSituation(now);
-        AiAssessment gameAssessment = situation == Situation.Playing ? visualAssessment : null;
-        bool useGeneratedMessage = gameAssessment != null && gameAssessment.RemainingGenerated > 0;
+        AiAssessment assessment = situation is Situation.Idle or Situation.Playing or Situation.GameBackground
+            ? visualAssessment : null;
+        bool useGeneratedMessage = assessment != null && assessment.RemainingGenerated > 0;
         string[] visualMessages = null;
-        if (!useGeneratedMessage && !UsesGeminiReactions && gameAssessment?.Situation != null)
+        if (!useGeneratedMessage && !UsesGeminiReactions && assessment?.Situation != null)
         {
             foreach (GeminiSituation scene in GeminiSituations)
             {
-                if (scene.id == gameAssessment.Situation && scene.messages.Length > 0)
+                if (scene.id == assessment.Situation && scene.messages.Length > 0)
                 {
                     visualMessages = scene.messages;
                     break;
@@ -296,7 +300,7 @@ internal sealed class ChatSimulation
             return false;
 
         Viewer sender = viewers[viewerIndex];
-        if (useGeneratedMessage && gameAssessment.TryTakeGeneratedMessage(out string generated))
+        if (useGeneratedMessage && assessment.TryTakeGeneratedMessage(out string generated))
         {
             id = sender.Id;
             message = sender.PreviousMessage = generated;
@@ -308,13 +312,13 @@ internal sealed class ChatSimulation
         if (candidates == null || candidates.Length == 0)
             return false;
 
-        if (usesCommonPool && reactions.Length > 0 && (situation is Situation.Idle or Situation.Playing))
+        bool hasScores = assessment?.HasScores == true;
+        if (usesCommonPool && reactions.Length > 0 && (hasScores || situation is Situation.Idle or Situation.Playing))
         {
-            bool hasScores = gameAssessment?.HasScores == true;
-            float strength = hasScores ? gameAssessment.Strength : 1f;
+            float strength = hasScores ? assessment.Strength : 1f;
             float reactionChance = .72f * strength * Mathf.InverseLerp(.55f, .9f, tempo.Activity);
             if (reactionChance > 0f && Random.value < reactionChance)
-                candidates = hasScores ? gameAssessment.PickReaction() : reactions;
+                candidates = hasScores ? assessment.PickReaction() : reactions;
         }
 
         int previous = Array.IndexOf(candidates, sender.PreviousMessage);

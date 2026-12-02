@@ -23,6 +23,8 @@ public sealed class StreamChat : MonoBehaviour
     [SerializeField] private DonationAudio donationAudio;
     [SerializeField] private Text controls;
     [SerializeField] private ChatActivityGraph activityGraph;
+    [SerializeField] private ChatEmotionGraph emotionGraph;
+    [SerializeField] private Button[] aiScreenSourceButtons = Array.Empty<Button>();
 
     [Header("Chat")]
     [SerializeField, Min(1)] private int historyLimit = 16;
@@ -59,6 +61,8 @@ public sealed class StreamChat : MonoBehaviour
         public string AiModel;
         public AiChatMode AiChatMode;
         public int AiSampleIntervalSeconds;
+        public bool HasAiScreenSources;
+        public AiScreenSource AiScreenSources;
         public AiProviderEntry[] AiProviderEntries;
     }
 
@@ -116,12 +120,14 @@ public sealed class StreamChat : MonoBehaviour
     private string aiBaseUrl = AiProviderConfig.GetPreset(AiProviderKind.Gemini).DefaultBaseUrl;
     private string aiModel = AiProviderConfig.GetPreset(AiProviderKind.Gemini).DefaultModel;
     private AiChatMode aiChatMode = AiChatMode.SelectExisting;
+    private AiScreenSource aiScreenSources = AiScreenSource.RegisteredGame;
     private int aiSampleIntervalSeconds = AiProviderConfig.DefaultSampleIntervalSeconds;
     private bool chatAtBottom;
     private bool chatDebugEnabled;
     private double nextDebugRefresh;
     private Vector2 activityGraphSize;
     private float activityGraphGap;
+    private float emotionGraphHeight;
     private ChatActivity chatActivity;
     private bool isLive = true;
     private Vector2 renderedChatSize;
@@ -163,8 +169,14 @@ public sealed class StreamChat : MonoBehaviour
             activityGraphSize = activityGraph.rectTransform.sizeDelta;
             activityGraphGap = -activityGraph.rectTransform.anchoredPosition.y;
         }
+        if (emotionGraph != null)
+        {
+            emotionGraphHeight = emotionGraph.rectTransform.sizeDelta.y;
+            emotionGraph.gameObject.SetActive(false);
+        }
         controls.gameObject.SetActive(chatDebugEnabled);
         aiAnalysis = new AiGameAnalysis(this);
+        aiAnalysis.SetScreenSources(aiScreenSources);
         aiAnalysis.Restore(aiProvider, aiBaseUrl, aiModel, aiChatMode, aiSampleIntervalSeconds,
             savedSettings.HasAiSettings && aiEnabled);
         aiEnabled = aiAnalysis.IsEnabled;
@@ -177,12 +189,13 @@ public sealed class StreamChat : MonoBehaviour
             FetchModels = aiAnalysis.FetchModels,
             CancelModelFetch = aiAnalysis.CancelModelFetch,
             ChangeChatMode = ChangeAiChatMode,
+            ToggleScreenSource = ToggleAiScreenSource,
             StepSampleInterval = StepAiSampleInterval
         };
         settingsMenu = new StreamSettingsMenu(controls.font, ToggleLive, Application.Quit, ToggleChatPosition,
             ToggleBackground, ChangeTextColor, ChangeFontSize, ChangeUiScale, ChangeDonationScale, ChangeChatActivity,
             EditChatArea, ReloadChat, TestDonation, SaveChatArea, CancelChatArea, ReturnToSettings, EditDonationPosition,
-            SaveDonationPosition, CloseDonationEditor, aiCallbacks, ChangeChatTextStyle, ToggleChatDebug);
+            SaveDonationPosition, CloseDonationEditor, aiCallbacks, aiScreenSourceButtons, ChangeChatTextStyle, ToggleChatDebug);
         ApplyUiScale();
         ReloadChat();
 
@@ -359,6 +372,11 @@ public sealed class StreamChat : MonoBehaviour
         string currentStatus = assessment?.HasGeneratedMessages == true ? assessment.GeneratedSummary()
             : assessment?.HasScores == true ? "감정 점수 적용 중"
             : aiAnalysis.Status.Length > 0 ? aiAnalysis.Status : "분석 대기 중";
+        AiAssessment graphAssessment = assessment?.HasScores == true ? assessment
+            : isLive ? simulation?.DefaultEmotionAssessment : null;
+        bool showEmotionGraph = emotionGraph != null && graphAssessment != null;
+        if (showEmotionGraph && graphAssessment != assessment)
+            currentStatus += "\n기본 감정 점수 표시 중";
         controls.text = $"{activityText} · {modeLabel} ({aiSampleIntervalSeconds}초)\n"
             + $"{aiAnalysis.ConnectionStatus}\n{currentStatus}\n"
             + $"{aiAnalysis.LastRequest}\n{aiAnalysis.LastResponse}";
@@ -374,7 +392,22 @@ public sealed class StreamChat : MonoBehaviour
             graphRect.sizeDelta = graphSize;
             graphRect.anchoredPosition = new Vector2(graphRect.anchoredPosition.x, -graphGap);
         }
-        float height = Mathf.Min(controls.preferredHeight + 2f, preferredHeight, viewport.y - graphSpace);
+        if (emotionGraph != null)
+        {
+            if (emotionGraph.gameObject.activeSelf != showEmotionGraph)
+                emotionGraph.gameObject.SetActive(showEmotionGraph);
+            if (showEmotionGraph)
+            {
+                float chartHeight = Mathf.Min(emotionGraphHeight, viewport.y * .30f);
+                float chartGap = Mathf.Min(gap, Mathf.Max(0f, viewport.y - graphSpace - chartHeight));
+                RectTransform chartRect = emotionGraph.rectTransform;
+                chartRect.sizeDelta = new Vector2(width, chartHeight);
+                chartRect.anchoredPosition = new Vector2(0f, -graphSpace - chartGap);
+                graphSpace += chartGap + chartHeight;
+                emotionGraph.SetAssessment(graphAssessment);
+            }
+        }
+        float height = Mathf.Min(controls.preferredHeight + 2f, preferredHeight, Mathf.Max(0f, viewport.y - graphSpace));
         debugRect.sizeDelta = new Vector2(width, height);
         debugRect.anchoredPosition = new Vector2(Mathf.Clamp(x, 0f, viewport.x - width),
             Mathf.Clamp(top, height + graphSpace, viewport.y));
@@ -490,6 +523,8 @@ public sealed class StreamChat : MonoBehaviour
             AiModel = aiModel,
             AiChatMode = aiChatMode,
             AiSampleIntervalSeconds = aiSampleIntervalSeconds,
+            HasAiScreenSources = true,
+            AiScreenSources = aiScreenSources,
             AiProviderEntries = ExportAiProviderEntries()
         };
     }
@@ -535,6 +570,8 @@ public sealed class StreamChat : MonoBehaviour
                 aiProviderEntries[AiProviderConfig.ClampProvider(entry.Provider)] = entry;
             StoreAiProviderEntry(aiProvider, aiBaseUrl, aiModel);
         }
+        aiScreenSources = settings.HasAiScreenSources
+            ? settings.AiScreenSources & AiScreenSource.All : AiScreenSource.RegisteredGame;
         ApplyAppearance();
         RenderChat();
     }
@@ -620,6 +657,7 @@ public sealed class StreamChat : MonoBehaviour
     {
         GetAiProviderEntry(aiProvider, out string baseUrl, out string model);
         settingsMenu.LoadAiProviderForm(aiProvider, baseUrl, model, AiKeyStore.HasKey(aiProvider));
+        settingsMenu.UpdateAiScreenSources(aiScreenSources);
         settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
             aiAnalysis.ConnectionStatus, aiAnalysis.Status);
     }
@@ -672,6 +710,14 @@ public sealed class StreamChat : MonoBehaviour
         SaveSettings();
         settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
             aiAnalysis.ConnectionStatus, aiAnalysis.Status);
+    }
+
+    private void ToggleAiScreenSource(AiScreenSource source)
+    {
+        aiScreenSources ^= source;
+        aiAnalysis.SetScreenSources(aiScreenSources);
+        SaveSettings();
+        settingsMenu.UpdateAiScreenSources(aiScreenSources);
     }
 
     private void StepAiSampleInterval(int direction)

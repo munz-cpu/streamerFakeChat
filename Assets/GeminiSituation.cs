@@ -20,6 +20,7 @@ internal sealed class AiAssessment
 
     public string Situation { get; }
     public bool HasScores => scores != null;
+    public int EmotionScoreCount => scores?.Length ?? 0;
     public bool HasGeneratedMessages => generatedMessages != null && generatedMessages.Length > 0;
     public int GeneratedTotal => generatedMessages?.Length ?? 0;
     public int RemainingGenerated => HasGeneratedMessages ? generatedMessages.Length - generatedCursor : 0;
@@ -88,16 +89,8 @@ internal sealed class AiAssessment
         return true;
     }
 
-    public string ScoreSummary(string separator = " · ")
-    {
-        if (scores == null)
-            return string.Empty;
-
-        var parts = new string[scores.Length];
-        for (int i = 0; i < scores.Length; i++)
-            parts[i] = $"{choices[i].label ?? choices[i].id} {scores[i]}";
-        return string.Join(separator, parts);
-    }
+    public (string Id, string Label, int Score) GetEmotionScore(int index) =>
+        (choices[index].id, choices[index].label ?? choices[index].id, scores[index]);
 
     public string GeneratedSummary()
     {

@@ -29,6 +29,16 @@ internal enum AiChatMode
     GenerateWithAi = 1
 }
 
+[Flags]
+internal enum AiScreenSource
+{
+    None = 0,
+    RegisteredGame = 1,
+    Browser = 2,
+    OtherApp = 4,
+    All = RegisteredGame | Browser | OtherApp
+}
+
 [Serializable]
 internal struct AiProviderEntry
 {
@@ -64,6 +74,13 @@ internal sealed class AiProviderPreset
 
 internal static class AiProviderConfig
 {
+    public static string GetScreenSourceLabel(AiScreenSource source) => source switch
+    {
+        AiScreenSource.RegisteredGame => "등록 게임",
+        AiScreenSource.Browser => "웹 브라우저",
+        _ => "그 외 앱"
+    };
+
     public const int DefaultSampleIntervalSeconds = 5;
     private static readonly int[] SampleIntervalSteps = { 3, 5, 8, 10, 15, 20, 30 };
 

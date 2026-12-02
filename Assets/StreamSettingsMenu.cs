@@ -14,6 +14,7 @@ internal sealed class AiSettingsCallbacks
     public Action<AiProviderKind, string, string, Action<string[], string>> FetchModels;
     public Action CancelModelFetch;
     public Action<AiChatMode> ChangeChatMode;
+    public Action<AiScreenSource> ToggleScreenSource;
     public Action<int> StepSampleInterval;
 }
 
@@ -28,12 +29,15 @@ internal sealed class StreamSettingsMenu
     private static readonly Color LiveStartTextColor = new Color32(186, 24, 42, 255);
     private static readonly Color PaleRedButtonColor = new Color32(255, 239, 240, 255);
     private const int SettingsRows = 11;
-    private const int AiRows = 10;
+    private const int AiRows = 11;
+    private const int AiScreenSourcesRow = 7;
     private const int ModelPickerRows = 10;
     private const int ModelsPerPage = 7;
     private static readonly Vector2 SettingsSize = new Vector2(280f, 32f * SettingsRows);
     private static readonly Vector2 AiPanelSize = new Vector2(340f, 356f);
     private static readonly Vector2 ToolbarSize = new Vector2(290f, 73f);
+    private static readonly AiScreenSource[] ScreenSources =
+        { AiScreenSource.RegisteredGame, AiScreenSource.Browser, AiScreenSource.OtherApp };
 
     private readonly Font font;
     private readonly GameObject canvas;
@@ -53,6 +57,7 @@ internal sealed class StreamSettingsMenu
     private readonly Text aiChatModeExistingLabel;
     private readonly Text aiChatModeGenerateLabel;
     private readonly Text aiIntervalLabel;
+    private readonly Text[] aiScreenSourceLabels = new Text[ScreenSources.Length];
     private readonly Text aiStatus;
     private readonly InputField aiModelSearchInput;
     private readonly Button[] aiModelSlotButtons = new Button[ModelsPerPage];
@@ -117,7 +122,7 @@ internal sealed class StreamSettingsMenu
         Action changeColor, Action<int> changeSize, Action<int> changeUiScale, Action<int> changeDonationScale,
         Action<ChatActivity> changeActivity, Action editPosition, Action reload, Action testDonation,
         Action<Rect> savePosition, Action cancelPosition, Action back, Action editDonation,
-        Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks,
+        Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks, Button[] aiScreenSourceButtons,
         Action<ChatTextOption, int> changeChatTextStyle, Action toggleDebug)
     {
         this.font = font;
@@ -201,11 +206,11 @@ internal sealed class StreamSettingsMenu
         SetChatTextEditing(false);
 
         aiPanel = CreateRect(canvas.transform, "AI Settings", center, center);
-        aiPanel.sizeDelta = AiPanelSize;
+        aiPanel.sizeDelta = AiPanelSize + Vector2.up * 32f;
         AddSurface(aiPanel, Color.white, 1f);
 
         aiPrivacyNotice = CreateText(CreateCell(aiPanel, "Upload Notice", 0, AiRows, 0f, 1f),
-            "등록된 게임 화면을 선택한 AI 서버로 전송합니다.", 12, LabelColor);
+            "허용한 활성 창을 선택한 AI 서버로 전송합니다.", 12, LabelColor);
 
         CreateButton(CreateCell(aiPanel, "Prev Provider", 1, AiRows, 0f, .16f), "◀",
             () => StepAiProvider(-1));
@@ -237,7 +242,9 @@ internal sealed class StreamSettingsMenu
         CreateButton(CreateCell(aiPanel, "Increase Interval", 6, AiRows, .82f, 1f), "+",
             () => aiCallbacks?.StepSampleInterval?.Invoke(1));
 
-        CreateButton(CreateCell(aiPanel, "Connect", 7, AiRows, 0f, .36f), "저장 및 연결", () =>
+        BindAiScreenSourceButtons(aiScreenSourceButtons);
+
+        CreateButton(CreateCell(aiPanel, "Connect", 8, AiRows, 0f, .36f), "저장 및 연결", () =>
         {
             aiInlineNotice = null;
             if (aiCallbacks?.SaveAndConnect == null)
@@ -252,7 +259,7 @@ internal sealed class StreamSettingsMenu
             }
             RefreshAiStatusText();
         }, primary: true);
-        CreateButton(CreateCell(aiPanel, "Disable", 7, AiRows, .36f, .7f), "끄기 · 키 삭제", () =>
+        CreateButton(CreateCell(aiPanel, "Disable", 8, AiRows, .36f, .7f), "끄기 · 키 삭제", () =>
         {
             aiInlineNotice = null;
             if (aiCallbacks?.DisableAndClearKey != null && aiCallbacks.DisableAndClearKey(draftProvider))
@@ -260,9 +267,9 @@ internal sealed class StreamSettingsMenu
             UpdateAiKeyPlaceholder(draftProvider, AiKeyStore.HasKey(draftProvider));
             RefreshAiStatusText();
         });
-        CreateButton(CreateCell(aiPanel, "Back", 7, AiRows, .7f, 1f), "돌아가기", () => SetAiEditing(false));
+        CreateButton(CreateCell(aiPanel, "Back", 8, AiRows, .7f, 1f), "돌아가기", () => SetAiEditing(false));
 
-        aiStatus = CreateText(CreateCellRange(aiPanel, "AI Status", 8, 2, AiRows, 0f, 1f), "", 12, LabelColor);
+        aiStatus = CreateText(CreateCellRange(aiPanel, "AI Status", 9, 2, AiRows, 0f, 1f), "", 12, LabelColor);
         RefreshChatModeButtons();
 
         aiModelPickerPanel = CreateRect(canvas.transform, "AI Model Picker", center, center);
@@ -366,7 +373,7 @@ internal sealed class StreamSettingsMenu
         draftProvider = AiProviderConfig.ClampProvider(provider);
         AiProviderPreset preset = AiProviderConfig.GetPreset(draftProvider);
         aiProviderLabel.text = preset.DisplayName;
-        aiPrivacyNotice.text = $"등록된 게임 화면을 {preset.PrivacyTarget}(으)로 전송합니다.";
+        aiPrivacyNotice.text = $"허용한 활성 창을 {preset.PrivacyTarget}(으)로 전송합니다.";
         aiBaseUrlInput.SetTextWithoutNotify(baseUrl ?? string.Empty);
         aiModelInput.SetTextWithoutNotify(model ?? string.Empty);
         aiKeyInput.SetTextWithoutNotify(string.Empty);
@@ -374,6 +381,44 @@ internal sealed class StreamSettingsMenu
         UpdateAiKeyPlaceholder(draftProvider, hasSavedKey);
         RefreshChatModeButtons();
         RefreshAiStatusText();
+    }
+
+    private void BindAiScreenSourceButtons(Button[] buttons)
+    {
+        int count = Mathf.Min(buttons.Length, ScreenSources.Length);
+        for (int i = 0; i < count; i++)
+        {
+            Button button = buttons[i];
+            if (button == null)
+                continue;
+
+            AiScreenSource source = ScreenSources[i];
+            var rect = (RectTransform)button.transform;
+            rect.SetParent(aiPanel, false);
+            SetCellLayout(rect, AiScreenSourcesRow, 1, AiRows, (float)i / ScreenSources.Length,
+                (float)(i + 1) / ScreenSources.Length);
+            button.image.sprite = roundedSurface;
+            button.image.type = Image.Type.Sliced;
+            button.image.pixelsPerUnitMultiplier = 2f;
+            button.onClick.AddListener(() => aiCallbacks?.ToggleScreenSource?.Invoke(source));
+            aiScreenSourceLabels[i] = button.GetComponentInChildren<Text>(true);
+            button.gameObject.SetActive(true);
+        }
+    }
+
+    public void UpdateAiScreenSources(AiScreenSource sources)
+    {
+        for (int i = 0; i < aiScreenSourceLabels.Length; i++)
+        {
+            Text label = aiScreenSourceLabels[i];
+            if (label == null)
+                continue;
+
+            AiScreenSource source = ScreenSources[i];
+            bool enabled = (sources & source) != 0;
+            label.text = $"{AiProviderConfig.GetScreenSourceLabel(source)} · {(enabled ? "켬" : "끔")}";
+            SetActivitySelected(label, enabled);
+        }
     }
 
     public void UpdateAiLiveState(bool connected, AiChatMode chatMode, int sampleIntervalSeconds,
@@ -716,11 +761,17 @@ internal sealed class StreamSettingsMenu
     private static RectTransform CreateCellRange(RectTransform parent, string label, int rowStart, int rowSpan,
         int rowCount, float left, float right)
     {
-        RectTransform rect = CreateRect(parent, label, new Vector2(left, 1f - (rowStart + rowSpan) / (float)rowCount),
-            new Vector2(right, 1f - (float)rowStart / rowCount));
+        RectTransform rect = CreateRect(parent, label, Vector2.zero, Vector2.one);
+        SetCellLayout(rect, rowStart, rowSpan, rowCount, left, right);
+        return rect;
+    }
+
+    private static void SetCellLayout(RectTransform rect, int rowStart, int rowSpan, int rowCount, float left, float right)
+    {
+        rect.anchorMin = new Vector2(left, 1f - (rowStart + rowSpan) / (float)rowCount);
+        rect.anchorMax = new Vector2(right, 1f - (float)rowStart / rowCount);
         rect.offsetMin = new Vector2(left == 0f ? 8f : 3f, rowStart + rowSpan >= rowCount ? 6f : 3f);
         rect.offsetMax = new Vector2(right == 1f ? -8f : -3f, rowStart == 0 ? -6f : -3f);
-        return rect;
     }
 
     private Image AddSurface(RectTransform rect, Color tint, float pixelsPerUnitMultiplier)
