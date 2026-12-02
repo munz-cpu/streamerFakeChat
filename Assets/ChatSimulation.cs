@@ -128,9 +128,11 @@ internal sealed class ChatSimulation
     public float Activity => tempo.Activity;
     public GeminiSituation[] GeminiSituations { get; }
     public bool UsesGeminiReactions { get; }
+    public string[] StyleSamples { get; }
 
     private ChatSimulation(Viewer[] viewers, MessageGroups messages, string[] gameExecutables,
-        GeminiSituation[] geminiSituations, ChatTempo tempo, string[] reactions, bool usesGeminiReactions)
+        GeminiSituation[] geminiSituations, ChatTempo tempo, string[] reactions, bool usesGeminiReactions,
+        string[] styleSamples)
     {
         this.viewers = viewers;
         this.messages = messages;
@@ -139,6 +141,7 @@ internal sealed class ChatSimulation
         this.tempo = tempo;
         GeminiSituations = geminiSituations;
         UsesGeminiReactions = usesGeminiReactions;
+        StyleSamples = styleSamples;
         hasOpening = messages.opening.Length > 0 || Array.Exists(viewers, viewer => viewer.Messages?.opening.Length > 0);
     }
 
@@ -209,8 +212,9 @@ internal sealed class ChatSimulation
         Vector2 gaps = ReadRange(text.activity?.messageGapSeconds, new Vector2(.23f, 1.65f), .1f,
             $"{messageFileName} / activity.messageGapSeconds");
         var tempo = new ChatTempo(quietSeconds, burstSeconds, gaps.y, gaps.x);
+        string[] styleSamples = BuildStyleSamples(shared, moods);
         return new ChatSimulation(viewers.ToArray(), shared, games, scenes, tempo,
-            CleanMessages(reactionMessages.ToArray()), moods.Length > 0);
+            CleanMessages(reactionMessages.ToArray()), moods.Length > 0, styleSamples);
     }
 
     public void Start(double now, float multiplier)
@@ -237,7 +241,7 @@ internal sealed class ChatSimulation
 
     public string PickDonor() => viewers.Length == 0 ? null : viewers[Random.Range(0, viewers.Length)].Id;
 
-    public bool TryNext(double now, GeminiAssessment visualAssessment, out int viewerIndex, out string id, out string message)
+    public bool TryNext(double now, AiAssessment visualAssessment, out int viewerIndex, out string id, out string message)
     {
         viewerIndex = -1;
         id = message = null;
@@ -250,9 +254,10 @@ internal sealed class ChatSimulation
             return false;
 
         Situation situation = CurrentSituation(now);
-        GeminiAssessment gameAssessment = situation == Situation.Playing ? visualAssessment : null;
+        AiAssessment gameAssessment = situation == Situation.Playing ? visualAssessment : null;
+        bool useGeneratedMessage = gameAssessment != null && gameAssessment.RemainingGenerated > 0;
         string[] visualMessages = null;
-        if (!UsesGeminiReactions && gameAssessment?.Situation != null)
+        if (!useGeneratedMessage && !UsesGeminiReactions && gameAssessment?.Situation != null)
         {
             foreach (GeminiSituation scene in GeminiSituations)
             {
@@ -279,15 +284,28 @@ internal sealed class ChatSimulation
             string[] personalPool = viewer.Messages?.Get(situation);
             bool usePersonal = personalPool is { Length: > 0 };
             string[] pool = visualMessages ?? (usePersonal ? personalPool : commonPool);
-            if (pool.Length == 0)
+            if (!useGeneratedMessage && pool.Length == 0)
                 continue;
 
             viewerIndex = i;
             earliest = viewer.NextMessage;
             candidates = pool;
-            usesCommonPool = visualMessages == null && !usePersonal;
+            usesCommonPool = !useGeneratedMessage && visualMessages == null && !usePersonal;
         }
         if (viewerIndex < 0)
+            return false;
+
+        Viewer sender = viewers[viewerIndex];
+        if (useGeneratedMessage && gameAssessment.TryTakeGeneratedMessage(out string generated))
+        {
+            id = sender.Id;
+            message = sender.PreviousMessage = generated;
+            sender.NextMessage = now + Delay(sender.Interval);
+            tempo.RegisterMessage();
+            return true;
+        }
+
+        if (candidates == null || candidates.Length == 0)
             return false;
 
         if (usesCommonPool && reactions.Length > 0 && (situation is Situation.Idle or Situation.Playing))
@@ -299,7 +317,6 @@ internal sealed class ChatSimulation
                 candidates = hasScores ? gameAssessment.PickReaction() : reactions;
         }
 
-        Viewer sender = viewers[viewerIndex];
         int previous = Array.IndexOf(candidates, sender.PreviousMessage);
         int index = Random.Range(0, candidates.Length - (previous >= 0 && candidates.Length > 1 ? 1 : 0));
         if (previous >= 0 && candidates.Length > 1 && index >= previous)
@@ -360,6 +377,36 @@ internal sealed class ChatSimulation
         if (values.Length != 2 || !(values[0] >= minimum && values[1] >= values[0] && !float.IsInfinity(values[1])))
             throw new InvalidDataException($"{source}: 시간은 [최소 초, 최대 초] 형식이어야 합니다.");
         return new Vector2(values[0], values[1]);
+    }
+
+    private static string[] BuildStyleSamples(MessageGroups shared, GeminiSituation[] moods)
+    {
+        const int maxSamples = 8;
+        var samples = new List<string>(maxSamples);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void AppendUpTo(string[] pool, int limit)
+        {
+            if (pool == null)
+                return;
+            int added = 0;
+            foreach (string item in pool)
+            {
+                if (samples.Count >= maxSamples || added >= limit)
+                    break;
+                if (!string.IsNullOrEmpty(item) && seen.Add(item))
+                {
+                    samples.Add(item);
+                    added++;
+                }
+            }
+        }
+
+        AppendUpTo(shared?.playing, 3);
+        foreach (GeminiSituation mood in moods ?? Array.Empty<GeminiSituation>())
+            AppendUpTo(mood?.messages, 2);
+        AppendUpTo(shared?.idle, 2);
+        return samples.ToArray();
     }
 
     private static string[] CleanMessages(string[] items)

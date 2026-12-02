@@ -1,31 +1,74 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem.UI;
 using UnityEngine.UI;
 
+internal sealed class AiSettingsCallbacks
+{
+    public Action OpenAiSettings;
+    public Action<AiProviderKind, string, string, int> StepProvider;
+    public Func<AiProviderKind, string, string, string, (bool ok, string baseUrl, string model)> SaveAndConnect;
+    public Func<AiProviderKind, bool> DisableAndClearKey;
+    public Action<AiProviderKind, string, string, Action<string[], string>> FetchModels;
+    public Action CancelModelFetch;
+    public Action<AiChatMode> ChangeChatMode;
+    public Action<int> StepSampleInterval;
+}
+
 internal sealed class StreamSettingsMenu
 {
     private static readonly Color ButtonColor = new Color32(240, 243, 249, 255);
+    private static readonly Color DisabledButtonColor = new Color32(244, 246, 250, 255);
     private static readonly Color LabelColor = new Color32(32, 42, 60, 255);
+    private static readonly Color DisabledLabelColor = new Color32(146, 156, 173, 255);
+    private static readonly Color PlaceholderColor = new Color32(115, 126, 145, 255);
     private static readonly Color AccentColor = new Color32(40, 79, 175, 255);
     private static readonly Color LiveStartTextColor = new Color32(186, 24, 42, 255);
     private static readonly Color PaleRedButtonColor = new Color32(255, 239, 240, 255);
     private const int SettingsRows = 11;
+    private const int AiRows = 10;
+    private const int ModelPickerRows = 10;
+    private const int ModelsPerPage = 7;
     private static readonly Vector2 SettingsSize = new Vector2(280f, 32f * SettingsRows);
+    private static readonly Vector2 AiPanelSize = new Vector2(340f, 356f);
     private static readonly Vector2 ToolbarSize = new Vector2(290f, 73f);
 
     private readonly Font font;
     private readonly GameObject canvas;
     private readonly Canvas overlay;
     private readonly RectTransform panel;
-    private readonly RectTransform geminiPanel;
+    private readonly RectTransform aiPanel;
+    private readonly RectTransform aiModelPickerPanel;
     private readonly RectTransform chatTextPanel;
     private readonly Text[] chatTextValues = new Text[5];
-    private readonly InputField geminiInput;
-    private readonly Text geminiStatus;
-    private string geminiConnectionStatus;
-    private string geminiAnalysisStatus;
+    private readonly AiSettingsCallbacks aiCallbacks;
+    private readonly Text aiPrivacyNotice;
+    private readonly Text aiProviderLabel;
+    private readonly InputField aiBaseUrlInput;
+    private readonly InputField aiModelInput;
+    private readonly InputField aiKeyInput;
+    private readonly Text aiKeyPlaceholder;
+    private readonly Text aiChatModeExistingLabel;
+    private readonly Text aiChatModeGenerateLabel;
+    private readonly Text aiIntervalLabel;
+    private readonly Text aiStatus;
+    private readonly InputField aiModelSearchInput;
+    private readonly Button[] aiModelSlotButtons = new Button[ModelsPerPage];
+    private readonly Text[] aiModelSlotLabels = new Text[ModelsPerPage];
+    private readonly Text aiModelPageLabel;
+    private readonly Text aiModelPickerStatus;
+    private readonly List<string> filteredModels = new List<string>();
+    private string[] allModels = Array.Empty<string>();
+    private int modelPickerPage;
+    private AiProviderKind draftProvider = AiProviderKind.Gemini;
+    private bool aiConnected;
+    private AiChatMode aiChatMode = AiChatMode.SelectExisting;
+    private int aiSampleInterval = AiProviderConfig.DefaultSampleIntervalSeconds;
+    private string aiConnectionStatus;
+    private string aiAnalysisStatus;
+    private string aiInlineNotice;
     private readonly RectTransform positionPanel;
     private readonly RectTransform donationPanel;
     private readonly RectTransform donationSelection;
@@ -57,9 +100,12 @@ internal sealed class StreamSettingsMenu
 
     public bool IsEditingPosition => positionPanel.gameObject.activeSelf;
     public bool IsEditingDonation => donationPanel.gameObject.activeSelf;
-    public bool IsEditingGemini => geminiPanel.gameObject.activeSelf;
+    public bool IsEditingAi => aiPanel.gameObject.activeSelf;
+    public bool IsPickingAiModel => aiModelPickerPanel.gameObject.activeSelf;
     public bool IsEditingChatText => chatTextPanel.gameObject.activeSelf;
-    private RectTransform ActiveCard => IsEditingGemini ? geminiPanel : IsEditingChatText ? chatTextPanel : panel;
+    private RectTransform ActiveCard => IsPickingAiModel ? aiModelPickerPanel
+        : IsEditingAi ? aiPanel
+        : IsEditingChatText ? chatTextPanel : panel;
     public bool IsShowingCard => ActiveCard.gameObject.activeInHierarchy;
 
     public bool Contains(Vector2 screenPosition)
@@ -71,10 +117,11 @@ internal sealed class StreamSettingsMenu
         Action changeColor, Action<int> changeSize, Action<int> changeUiScale, Action<int> changeDonationScale,
         Action<ChatActivity> changeActivity, Action editPosition, Action reload, Action testDonation,
         Action<Rect> savePosition, Action cancelPosition, Action back, Action editDonation,
-        Action<Vector2> saveDonation, Action cancelDonation, Func<string, bool> setGeminiKey,
+        Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks,
         Action<ChatTextOption, int> changeChatTextStyle, Action toggleDebug)
     {
         this.font = font;
+        this.aiCallbacks = aiCallbacks;
         roundedSurface = CreateRoundedSurface();
         canvas = new GameObject("Settings Menu", typeof(Canvas), typeof(GraphicRaycaster));
         overlay = canvas.GetComponent<Canvas>();
@@ -129,7 +176,11 @@ internal sealed class StreamSettingsMenu
         normalActivity = AddButton("보통", 7, .56f, .78f, () => changeActivity(ChatActivity.Normal));
         highActivity = AddButton("많음", 7, .78f, 1f, () => changeActivity(ChatActivity.High));
         AddButton("채팅 글자 효과", 8, 0f, .5f, () => SetChatTextEditing(true));
-        AddButton("Gemini API 설정", 8, .5f, 1f, () => SetGeminiEditing(true));
+        AddButton("AI API 설정", 8, .5f, 1f, () =>
+        {
+            aiCallbacks?.OpenAiSettings?.Invoke();
+            SetAiEditing(true);
+        });
         debugMode = AddButton("디버그 모드", 9, 0f, 1f, toggleDebug);
         notice = AddLabel("", 10, 0f, 1f, 12, new Color32(137, 62, 20, 255));
 
@@ -149,37 +200,109 @@ internal sealed class StreamSettingsMenu
         CreateButton(CreateCell(chatTextPanel, "Back", 5, 6, 0f, 1f), "돌아가기", () => SetChatTextEditing(false));
         SetChatTextEditing(false);
 
-        geminiPanel = CreateRect(canvas.transform, "Gemini Settings", center, center);
-        geminiPanel.sizeDelta = new Vector2(280f, 192f);
-        AddSurface(geminiPanel, Color.white, 1f);
-        CreateText(CreateCell(geminiPanel, "Upload Notice", 0, 4, 0f, 1f),
-            "등록된 게임 화면을 Google에 전송해 분석합니다.", 12, LabelColor);
-        RectTransform keyCell = CreateCell(geminiPanel, "Gemini API Key", 1, 4, 0f, 1f);
-        geminiInput = keyCell.gameObject.AddComponent<InputField>();
-        geminiInput.targetGraphic = AddSurface(keyCell, ButtonColor, 2f);
-        RectTransform keyText = CreateRect(keyCell, "Masked Key", Vector2.zero, Vector2.one);
-        keyText.offsetMin = new Vector2(8f, 0f);
-        keyText.offsetMax = new Vector2(-8f, 0f);
-        geminiInput.textComponent = CreateText(keyText, "", 13, LabelColor);
-        geminiInput.textComponent.alignment = TextAnchor.MiddleLeft;
-        geminiInput.textComponent.resizeTextForBestFit = false;
-        geminiInput.placeholder = CreateText(CreateRect(keyCell, "Placeholder", Vector2.zero, Vector2.one),
-            "Gemini API 키", 12, LabelColor);
-        geminiInput.contentType = InputField.ContentType.Password;
-        CreateButton(CreateCell(geminiPanel, "Enable", 2, 4, 0f, 1f / 3f), "저장 및 시작", () =>
+        aiPanel = CreateRect(canvas.transform, "AI Settings", center, center);
+        aiPanel.sizeDelta = AiPanelSize;
+        AddSurface(aiPanel, Color.white, 1f);
+
+        aiPrivacyNotice = CreateText(CreateCell(aiPanel, "Upload Notice", 0, AiRows, 0f, 1f),
+            "등록된 게임 화면을 선택한 AI 서버로 전송합니다.", 12, LabelColor);
+
+        CreateButton(CreateCell(aiPanel, "Prev Provider", 1, AiRows, 0f, .16f), "◀",
+            () => StepAiProvider(-1));
+        aiProviderLabel = CreateText(CreateCell(aiPanel, "Provider Label", 1, AiRows, .16f, .84f),
+            "Google Gemini", 13, LabelColor);
+        CreateButton(CreateCell(aiPanel, "Next Provider", 1, AiRows, .84f, 1f), "▶",
+            () => StepAiProvider(1));
+
+        aiBaseUrlInput = CreateInputField(CreateCell(aiPanel, "Base URL", 2, AiRows, 0f, 1f),
+            "API Base URL (예: https://api.openai.com/v1)", password: false, out _);
+
+        aiModelInput = CreateInputField(CreateCell(aiPanel, "Model ID", 3, AiRows, 0f, .72f),
+            "모델 ID 입력", password: false, out _);
+        CreateButton(CreateCell(aiPanel, "Fetch Models", 3, AiRows, .72f, 1f), "목록 조회", OpenModelPicker);
+
+        aiKeyInput = CreateInputField(CreateCell(aiPanel, "API Key", 4, AiRows, 0f, 1f),
+            "API 키", password: true, out aiKeyPlaceholder);
+
+        CreateText(CreateCell(aiPanel, "Chat Mode Label", 5, AiRows, 0f, .28f), "채팅 방식", 12, LabelColor);
+        aiChatModeExistingLabel = CreateButton(CreateCell(aiPanel, "Mode Existing", 5, AiRows, .28f, .64f),
+            "기존 문구", () => TrySelectChatMode(AiChatMode.SelectExisting));
+        aiChatModeGenerateLabel = CreateButton(CreateCell(aiPanel, "Mode Generate", 5, AiRows, .64f, 1f),
+            "AI 생성", () => TrySelectChatMode(AiChatMode.GenerateWithAi));
+
+        CreateButton(CreateCell(aiPanel, "Decrease Interval", 6, AiRows, 0f, .18f), "−",
+            () => aiCallbacks?.StepSampleInterval?.Invoke(-1));
+        aiIntervalLabel = CreateText(CreateCell(aiPanel, "Sample Interval", 6, AiRows, .18f, .82f),
+            $"분석 주기 {AiProviderConfig.DefaultSampleIntervalSeconds}초", 13, LabelColor);
+        CreateButton(CreateCell(aiPanel, "Increase Interval", 6, AiRows, .82f, 1f), "+",
+            () => aiCallbacks?.StepSampleInterval?.Invoke(1));
+
+        CreateButton(CreateCell(aiPanel, "Connect", 7, AiRows, 0f, .36f), "저장 및 연결", () =>
         {
-            if (!string.IsNullOrWhiteSpace(geminiInput.text) && setGeminiKey(geminiInput.text))
-                geminiInput.text = "";
+            aiInlineNotice = null;
+            if (aiCallbacks?.SaveAndConnect == null)
+                return;
+            var result = aiCallbacks.SaveAndConnect(draftProvider, aiBaseUrlInput.text, aiModelInput.text, aiKeyInput.text);
+            if (result.ok)
+            {
+                aiBaseUrlInput.SetTextWithoutNotify(result.baseUrl ?? string.Empty);
+                aiModelInput.SetTextWithoutNotify(result.model ?? string.Empty);
+                aiKeyInput.SetTextWithoutNotify(string.Empty);
+                UpdateAiKeyPlaceholder(draftProvider, AiKeyStore.HasKey(draftProvider));
+            }
+            RefreshAiStatusText();
         }, primary: true);
-        CreateButton(CreateCell(geminiPanel, "Disable", 2, 4, 1f / 3f, 2f / 3f), "끄기 · 키 삭제", () =>
+        CreateButton(CreateCell(aiPanel, "Disable", 7, AiRows, .36f, .7f), "끄기 · 키 삭제", () =>
         {
-            if (setGeminiKey(null))
-                geminiInput.text = "";
+            aiInlineNotice = null;
+            if (aiCallbacks?.DisableAndClearKey != null && aiCallbacks.DisableAndClearKey(draftProvider))
+                aiKeyInput.SetTextWithoutNotify(string.Empty);
+            UpdateAiKeyPlaceholder(draftProvider, AiKeyStore.HasKey(draftProvider));
+            RefreshAiStatusText();
         });
-        CreateButton(CreateCell(geminiPanel, "Back", 2, 4, 2f / 3f, 1f), "돌아가기",
-            () => SetGeminiEditing(false));
-        geminiStatus = CreateText(CreateCell(geminiPanel, "Gemini Status", 3, 4, 0f, 1f), "", 12, LabelColor);
-        SetGeminiEditing(false);
+        CreateButton(CreateCell(aiPanel, "Back", 7, AiRows, .7f, 1f), "돌아가기", () => SetAiEditing(false));
+
+        aiStatus = CreateText(CreateCellRange(aiPanel, "AI Status", 8, 2, AiRows, 0f, 1f), "", 12, LabelColor);
+        RefreshChatModeButtons();
+
+        aiModelPickerPanel = CreateRect(canvas.transform, "AI Model Picker", center, center);
+        aiModelPickerPanel.sizeDelta = AiPanelSize;
+        AddSurface(aiModelPickerPanel, Color.white, 1f);
+
+        aiModelSearchInput = CreateInputField(CreateCell(aiModelPickerPanel, "Model Search", 0, ModelPickerRows, 0f, 1f),
+            "모델 검색 (예: gpt, gemini, claude, vision)", password: false, out _);
+        aiModelSearchInput.onValueChanged.AddListener(_ =>
+        {
+            modelPickerPage = 0;
+            RebuildFilteredModels();
+            RenderModelPickerPage();
+        });
+
+        for (int i = 0; i < ModelsPerPage; i++)
+        {
+            int slotIndex = i;
+            RectTransform cell = CreateCell(aiModelPickerPanel, "Model Slot " + i, 1 + i, ModelPickerRows, 0f, 1f);
+            Text label = CreateButton(cell, "", () => SelectModelFromSlot(slotIndex));
+            label.alignment = TextAnchor.MiddleLeft;
+            label.rectTransform.offsetMin = new Vector2(8f, 0f);
+            label.rectTransform.offsetMax = new Vector2(-8f, 0f);
+            aiModelSlotLabels[i] = label;
+            aiModelSlotButtons[i] = cell.GetComponent<Button>();
+        }
+
+        CreateButton(CreateCell(aiModelPickerPanel, "Prev Page", 8, ModelPickerRows, 0f, .18f), "◀",
+            () => ChangeModelPickerPage(-1));
+        aiModelPageLabel = CreateText(CreateCell(aiModelPickerPanel, "Page Label", 8, ModelPickerRows, .18f, .54f),
+            "0 / 0", 12, LabelColor);
+        CreateButton(CreateCell(aiModelPickerPanel, "Next Page", 8, ModelPickerRows, .54f, .72f), "▶",
+            () => ChangeModelPickerPage(1));
+        CreateButton(CreateCell(aiModelPickerPanel, "Close Picker", 8, ModelPickerRows, .72f, 1f), "닫기",
+            () => SetAiModelPicking(false));
+        aiModelPickerStatus = CreateText(CreateCell(aiModelPickerPanel, "Picker Status", 9, ModelPickerRows, 0f, 1f),
+            "", 12, LabelColor);
+
+        SetAiModelPicking(false);
+        SetAiEditing(false);
 
         positionPanel = CreateRect(canvas.transform, "Chat Area Editor", Vector2.zero, Vector2.one);
         areaEditor = new ChatAreaEditor(positionPanel);
@@ -214,12 +337,69 @@ internal sealed class StreamSettingsMenu
         SetPositionEditing(true);
     }
 
-    public void SetGeminiEditing(bool editing)
+    public void SetAiEditing(bool editing)
     {
         if (!editing)
-            geminiInput.text = "";
+        {
+            aiCallbacks?.CancelModelFetch?.Invoke();
+            aiModelPickerPanel.gameObject.SetActive(false);
+            aiKeyInput.SetTextWithoutNotify(string.Empty);
+            aiInlineNotice = null;
+        }
         panel.gameObject.SetActive(!editing);
-        geminiPanel.gameObject.SetActive(editing);
+        aiPanel.gameObject.SetActive(editing);
+    }
+
+    public void SetAiModelPicking(bool picking)
+    {
+        if (!picking)
+            aiCallbacks?.CancelModelFetch?.Invoke();
+        aiModelPickerPanel.gameObject.SetActive(picking);
+        if (picking)
+            aiPanel.gameObject.SetActive(false);
+        else if (IsOpen && !panel.gameObject.activeSelf && !IsEditingPosition && !IsEditingDonation && !IsEditingChatText)
+            aiPanel.gameObject.SetActive(true);
+    }
+
+    public void LoadAiProviderForm(AiProviderKind provider, string baseUrl, string model, bool hasSavedKey)
+    {
+        draftProvider = AiProviderConfig.ClampProvider(provider);
+        AiProviderPreset preset = AiProviderConfig.GetPreset(draftProvider);
+        aiProviderLabel.text = preset.DisplayName;
+        aiPrivacyNotice.text = $"등록된 게임 화면을 {preset.PrivacyTarget}(으)로 전송합니다.";
+        aiBaseUrlInput.SetTextWithoutNotify(baseUrl ?? string.Empty);
+        aiModelInput.SetTextWithoutNotify(model ?? string.Empty);
+        aiKeyInput.SetTextWithoutNotify(string.Empty);
+        aiInlineNotice = null;
+        UpdateAiKeyPlaceholder(draftProvider, hasSavedKey);
+        RefreshChatModeButtons();
+        RefreshAiStatusText();
+    }
+
+    public void UpdateAiLiveState(bool connected, AiChatMode chatMode, int sampleIntervalSeconds,
+        string connection, string analysis)
+    {
+        bool modeChanged = aiConnected != connected || aiChatMode != chatMode;
+        if (aiConnected != connected && connected)
+            aiInlineNotice = null;
+
+        aiConnected = connected;
+        aiChatMode = chatMode;
+        if (modeChanged)
+            RefreshChatModeButtons();
+
+        if (aiSampleInterval != sampleIntervalSeconds)
+        {
+            aiSampleInterval = sampleIntervalSeconds;
+            aiIntervalLabel.text = $"분석 주기 {sampleIntervalSeconds}초";
+        }
+
+        if (aiConnectionStatus != connection || aiAnalysisStatus != analysis)
+        {
+            aiConnectionStatus = connection;
+            aiAnalysisStatus = analysis;
+            RefreshAiStatusText();
+        }
     }
 
     public void SetChatTextEditing(bool editing)
@@ -235,16 +415,6 @@ internal sealed class StreamSettingsMenu
         chatTextValues[2].text = $"그림자 상하 {style.Vertical:+0;-0;0}";
         chatTextValues[3].text = $"페이드 범위 {style.FadeRange}%";
         chatTextValues[4].text = $"끝 투명도 {100 - style.EndOpacity}%";
-    }
-
-    public void SetGeminiStatus(string connection, string analysis)
-    {
-        if (geminiConnectionStatus == connection && geminiAnalysisStatus == analysis)
-            return;
-
-        geminiConnectionStatus = connection;
-        geminiAnalysisStatus = analysis;
-        geminiStatus.text = string.IsNullOrEmpty(analysis) ? connection : connection + "\n" + analysis;
     }
 
     public void SetPositionEditing(bool editing)
@@ -265,6 +435,137 @@ internal sealed class StreamSettingsMenu
     {
         panel.gameObject.SetActive(!editing);
         donationPanel.gameObject.SetActive(editing);
+    }
+
+    private void StepAiProvider(int direction)
+    {
+        aiCallbacks?.StepProvider?.Invoke(draftProvider, aiBaseUrlInput.text, aiModelInput.text, direction);
+    }
+
+    private void TrySelectChatMode(AiChatMode mode)
+    {
+        if (!aiConnected)
+        {
+            aiInlineNotice = "API가 연결된 상태에서 채팅 방식을 고를 수 있어요.";
+            RefreshAiStatusText();
+            return;
+        }
+
+        aiInlineNotice = null;
+        aiCallbacks?.ChangeChatMode?.Invoke(mode);
+        RefreshAiStatusText();
+    }
+
+    private void OpenModelPicker()
+    {
+        aiModelSearchInput.SetTextWithoutNotify(string.Empty);
+        allModels = Array.Empty<string>();
+        filteredModels.Clear();
+        modelPickerPage = 0;
+        aiModelPickerStatus.text = "모델 목록 불러오는 중…";
+        RenderModelPickerPage();
+        SetAiModelPicking(true);
+
+        AiProviderKind requestedProvider = draftProvider;
+        aiCallbacks?.FetchModels?.Invoke(requestedProvider, aiBaseUrlInput.text, aiKeyInput.text, (models, message) =>
+        {
+            if (!IsPickingAiModel || draftProvider != requestedProvider)
+                return;
+            allModels = models ?? Array.Empty<string>();
+            modelPickerPage = 0;
+            aiModelPickerStatus.text = message ?? string.Empty;
+            RebuildFilteredModels();
+            RenderModelPickerPage();
+        });
+    }
+
+    private void RebuildFilteredModels()
+    {
+        filteredModels.Clear();
+        string query = aiModelSearchInput.text?.Trim() ?? string.Empty;
+        foreach (string model in allModels)
+        {
+            if (string.IsNullOrEmpty(query)
+                || model.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                filteredModels.Add(model);
+            }
+        }
+    }
+
+    private void ChangeModelPickerPage(int delta)
+    {
+        int totalPages = Math.Max(1, (filteredModels.Count + ModelsPerPage - 1) / ModelsPerPage);
+        modelPickerPage = Mathf.Clamp(modelPickerPage + delta, 0, totalPages - 1);
+        RenderModelPickerPage();
+    }
+
+    private void RenderModelPickerPage()
+    {
+        int total = filteredModels.Count;
+        int totalPages = Math.Max(1, (total + ModelsPerPage - 1) / ModelsPerPage);
+        modelPickerPage = Mathf.Clamp(modelPickerPage, 0, totalPages - 1);
+        aiModelPageLabel.text = total == 0 ? "0 / 0" : $"{modelPickerPage + 1} / {totalPages} ({total})";
+
+        int start = modelPickerPage * ModelsPerPage;
+        string currentModel = aiModelInput.text?.Trim();
+        for (int i = 0; i < ModelsPerPage; i++)
+        {
+            int index = start + i;
+            bool visible = index < total;
+            aiModelSlotButtons[i].gameObject.SetActive(visible);
+            if (!visible)
+                continue;
+
+            string modelId = filteredModels[index];
+            aiModelSlotLabels[i].text = modelId;
+            bool selected = string.Equals(modelId, currentModel, StringComparison.OrdinalIgnoreCase);
+            SetActivitySelected(aiModelSlotLabels[i], selected);
+        }
+    }
+
+    private void SelectModelFromSlot(int slotIndex)
+    {
+        int index = modelPickerPage * ModelsPerPage + slotIndex;
+        if (index < 0 || index >= filteredModels.Count)
+            return;
+
+        aiModelInput.SetTextWithoutNotify(filteredModels[index]);
+        SetAiModelPicking(false);
+    }
+
+    private void UpdateAiKeyPlaceholder(AiProviderKind provider, bool hasSavedKey)
+    {
+        AiProviderPreset preset = AiProviderConfig.GetPreset(provider);
+        if (hasSavedKey)
+            aiKeyPlaceholder.text = "저장된 키 있음 (변경 시 새 키 입력)";
+        else if (!preset.RequiresApiKey)
+            aiKeyPlaceholder.text = "API 키 (선택 사항)";
+        else
+            aiKeyPlaceholder.text = $"{preset.DisplayName} API 키 입력";
+    }
+
+    private void RefreshChatModeButtons()
+    {
+        if (!aiConnected)
+        {
+            SetButtonDisabled(aiChatModeExistingLabel);
+            SetButtonDisabled(aiChatModeGenerateLabel);
+            return;
+        }
+
+        SetActivitySelected(aiChatModeExistingLabel, aiChatMode == AiChatMode.SelectExisting);
+        SetActivitySelected(aiChatModeGenerateLabel, aiChatMode == AiChatMode.GenerateWithAi);
+    }
+
+    private void RefreshAiStatusText()
+    {
+        string baseText = string.IsNullOrEmpty(aiAnalysisStatus)
+            ? (aiConnectionStatus ?? string.Empty)
+            : aiConnectionStatus + "\n" + aiAnalysisStatus;
+        aiStatus.text = string.IsNullOrEmpty(aiInlineNotice)
+            ? baseText
+            : string.IsNullOrEmpty(baseText) ? aiInlineNotice : baseText + "\n" + aiInlineNotice;
     }
 
     private void DragDonation(PointerEventData pointer)
@@ -320,7 +621,9 @@ internal sealed class StreamSettingsMenu
     public float ApplyScale(float requestedScale, Vector2Int viewport)
     {
         const float margin = 8f;
-        float fitScale = Mathf.Min((viewport.x - margin) / ToolbarSize.x, (viewport.y - margin) / SettingsSize.y);
+        float maxWidth = Mathf.Max(ToolbarSize.x, AiPanelSize.x);
+        float maxHeight = Mathf.Max(SettingsSize.y, AiPanelSize.y);
+        float fitScale = Mathf.Min((viewport.x - margin) / maxWidth, (viewport.y - margin) / maxHeight);
         overlay.scaleFactor = Mathf.Min(requestedScale, Mathf.Max(.1f, fitScale));
         return overlay.scaleFactor;
     }
@@ -351,6 +654,12 @@ internal sealed class StreamSettingsMenu
         label.transform.parent.GetComponent<Image>().color = selected ? AccentColor : ButtonColor;
     }
 
+    private static void SetButtonDisabled(Text label)
+    {
+        label.color = DisabledLabelColor;
+        label.transform.parent.GetComponent<Image>().color = DisabledButtonColor;
+    }
+
     private Text AddButton(string label, int row, float left, float right, Action action, bool primary = false)
     {
         return CreateButton(CreateCell(panel, label, row, SettingsRows, left, right), label, action, primary);
@@ -366,6 +675,33 @@ internal sealed class StreamSettingsMenu
         return CreateText(textRect, label, 13, primary ? Color.white : LabelColor);
     }
 
+    private InputField CreateInputField(RectTransform cell, string placeholderText, bool password, out Text placeholder)
+    {
+        InputField input = cell.gameObject.AddComponent<InputField>();
+        input.targetGraphic = AddSurface(cell, ButtonColor, 2f);
+
+        RectTransform viewport = CreateRect(cell, "Viewport", Vector2.zero, Vector2.one);
+        viewport.offsetMin = new Vector2(8f, 0f);
+        viewport.offsetMax = new Vector2(-8f, 0f);
+        viewport.gameObject.AddComponent<RectMask2D>();
+
+        Text text = CreateText(CreateRect(viewport, "Value", Vector2.zero, Vector2.one), "", 12, LabelColor);
+        text.alignment = TextAnchor.MiddleLeft;
+        text.resizeTextForBestFit = false;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        input.textComponent = text;
+
+        placeholder = CreateText(CreateRect(viewport, "Placeholder", Vector2.zero, Vector2.one),
+            placeholderText, 12, PlaceholderColor);
+        placeholder.alignment = TextAnchor.MiddleLeft;
+        placeholder.resizeTextForBestFit = false;
+        input.placeholder = placeholder;
+
+        if (password)
+            input.contentType = InputField.ContentType.Password;
+        return input;
+    }
+
     private Text AddLabel(string label, int row, float left, float right, int fontSize, Color color)
     {
         return CreateText(CreateCell(panel, label, row, SettingsRows, left, right), label, fontSize, color);
@@ -374,10 +710,16 @@ internal sealed class StreamSettingsMenu
     private static RectTransform CreateCell(RectTransform parent, string label, int row, int rowCount,
         float left, float right)
     {
-        RectTransform rect = CreateRect(parent, label, new Vector2(left, 1f - (row + 1f) / rowCount),
-            new Vector2(right, 1f - (float)row / rowCount));
-        rect.offsetMin = new Vector2(left == 0f ? 8f : 3f, row == rowCount - 1 ? 6f : 3f);
-        rect.offsetMax = new Vector2(right == 1f ? -8f : -3f, row == 0 ? -6f : -3f);
+        return CreateCellRange(parent, label, row, 1, rowCount, left, right);
+    }
+
+    private static RectTransform CreateCellRange(RectTransform parent, string label, int rowStart, int rowSpan,
+        int rowCount, float left, float right)
+    {
+        RectTransform rect = CreateRect(parent, label, new Vector2(left, 1f - (rowStart + rowSpan) / (float)rowCount),
+            new Vector2(right, 1f - (float)rowStart / rowCount));
+        rect.offsetMin = new Vector2(left == 0f ? 8f : 3f, rowStart + rowSpan >= rowCount ? 6f : 3f);
+        rect.offsetMax = new Vector2(right == 1f ? -8f : -3f, rowStart == 0 ? -6f : -3f);
         return rect;
     }
 
