@@ -244,7 +244,8 @@ internal sealed class ChatSimulation
 
     public string PickDonor() => viewers.Length == 0 ? null : viewers[Random.Range(0, viewers.Length)].Id;
 
-    public bool TryNext(double now, AiAssessment visualAssessment, out int viewerIndex, out string id, out string message)
+    public bool TryNext(double now, AiAssessment visualAssessment, out int viewerIndex, out string id, out string message,
+        float aiGeneratedMixRatio = 1f)
     {
         viewerIndex = -1;
         id = message = null;
@@ -259,7 +260,13 @@ internal sealed class ChatSimulation
         Situation situation = CurrentSituation(now);
         AiAssessment assessment = situation is Situation.Idle or Situation.Playing or Situation.GameBackground
             ? visualAssessment : null;
-        bool useGeneratedMessage = assessment != null && assessment.RemainingGenerated > 0;
+        string[] commonPool = messages.Get(situation);
+        if (situation == Situation.GameBackground && commonPool.Length == 0)
+            commonPool = messages.idle;
+        bool hasGeneratedPool = assessment != null && assessment.RemainingGenerated > 0;
+        bool useGeneratedMessage = hasGeneratedPool
+            && (aiGeneratedMixRatio >= 0.999f || commonPool.Length == 0
+                || Random.value < Mathf.Clamp01(aiGeneratedMixRatio));
         string[] visualMessages = null;
         if (!useGeneratedMessage && !UsesGeminiReactions && assessment?.Situation != null)
         {
@@ -272,9 +279,6 @@ internal sealed class ChatSimulation
                 }
             }
         }
-        string[] commonPool = messages.Get(situation);
-        if (situation == Situation.GameBackground && commonPool.Length == 0)
-            commonPool = messages.idle;
 
         string[] candidates = null;
         bool usesCommonPool = false;
@@ -385,7 +389,7 @@ internal sealed class ChatSimulation
 
     private static string[] BuildStyleSamples(MessageGroups shared, GeminiSituation[] moods)
     {
-        const int maxSamples = 8;
+        const int maxSamples = 4;
         var samples = new List<string>(maxSamples);
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
@@ -406,10 +410,10 @@ internal sealed class ChatSimulation
             }
         }
 
-        AppendUpTo(shared?.playing, 3);
+        AppendUpTo(shared?.playing, 2);
         foreach (GeminiSituation mood in moods ?? Array.Empty<GeminiSituation>())
-            AppendUpTo(mood?.messages, 2);
-        AppendUpTo(shared?.idle, 2);
+            AppendUpTo(mood?.messages, 1);
+        AppendUpTo(shared?.idle, 1);
         return samples.ToArray();
     }
 

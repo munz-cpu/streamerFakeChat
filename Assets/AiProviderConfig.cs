@@ -29,6 +29,57 @@ internal enum AiChatMode
     GenerateWithAi = 1
 }
 
+internal enum AiCostProfile
+{
+    Balanced = 0,
+    Economy = 1,
+    Responsive = 2
+}
+
+internal readonly struct AiCostProfileSpec
+{
+    public AiCostProfile Profile { get; }
+    public string DisplayName { get; }
+    public int SelectMaxDimension { get; }
+    public int GenerateMaxDimension { get; }
+    public int JpegQuality { get; }
+    public bool LowMediaResolution { get; }
+    public bool MinimizeThinking { get; }
+    public float SkipMeanDiffThreshold { get; }
+    public float SkipBlockRatioThreshold { get; }
+    public float JumpMeanDiffThreshold { get; }
+    public float JumpBlockRatioThreshold { get; }
+    public int MaxBackoffSeconds { get; }
+    public int BufferLowWatermark { get; }
+    public float AiGeneratedMixRatio { get; }
+    public int HourlyRequestCap { get; }
+    public float QuietIntervalMultiplier { get; }
+
+    public AiCostProfileSpec(AiCostProfile profile, string displayName, int selectMaxDimension,
+        int generateMaxDimension, int jpegQuality, bool lowMediaResolution, bool minimizeThinking,
+        float skipMeanDiffThreshold, float skipBlockRatioThreshold, float jumpMeanDiffThreshold,
+        float jumpBlockRatioThreshold, int maxBackoffSeconds, int bufferLowWatermark, float aiGeneratedMixRatio,
+        int hourlyRequestCap, float quietIntervalMultiplier)
+    {
+        Profile = profile;
+        DisplayName = displayName;
+        SelectMaxDimension = selectMaxDimension;
+        GenerateMaxDimension = generateMaxDimension;
+        JpegQuality = jpegQuality;
+        LowMediaResolution = lowMediaResolution;
+        MinimizeThinking = minimizeThinking;
+        SkipMeanDiffThreshold = skipMeanDiffThreshold;
+        SkipBlockRatioThreshold = skipBlockRatioThreshold;
+        JumpMeanDiffThreshold = jumpMeanDiffThreshold;
+        JumpBlockRatioThreshold = jumpBlockRatioThreshold;
+        MaxBackoffSeconds = maxBackoffSeconds;
+        BufferLowWatermark = bufferLowWatermark;
+        AiGeneratedMixRatio = aiGeneratedMixRatio;
+        HourlyRequestCap = hourlyRequestCap;
+        QuietIntervalMultiplier = quietIntervalMultiplier;
+    }
+}
+
 [Flags]
 internal enum AiScreenSource
 {
@@ -81,8 +132,64 @@ internal static class AiProviderConfig
         _ => "그 외 앱"
     };
 
-    public const int DefaultSampleIntervalSeconds = 5;
-    private static readonly int[] SampleIntervalSteps = { 3, 5, 8, 10, 15, 20, 30 };
+    public const int DefaultSampleIntervalSeconds = 8;
+    public const double EstimatedKrwPerUsd = 1400d;
+    private static readonly int[] SampleIntervalSteps = { 3, 5, 8, 10, 15, 20, 30, 45, 60 };
+
+    private static readonly AiCostProfileSpec[] CostProfiles =
+    {
+        new AiCostProfileSpec(
+            AiCostProfile.Balanced,
+            "균형",
+            selectMaxDimension: 384,
+            generateMaxDimension: 512,
+            jpegQuality: 60,
+            lowMediaResolution: true,
+            minimizeThinking: true,
+            skipMeanDiffThreshold: 0.016f,
+            skipBlockRatioThreshold: 0.045f,
+            jumpMeanDiffThreshold: 0.11f,
+            jumpBlockRatioThreshold: 0.30f,
+            maxBackoffSeconds: 40,
+            bufferLowWatermark: 3,
+            aiGeneratedMixRatio: 1f,
+            hourlyRequestCap: 240,
+            quietIntervalMultiplier: 1.5f),
+        new AiCostProfileSpec(
+            AiCostProfile.Economy,
+            "초절약",
+            selectMaxDimension: 384,
+            generateMaxDimension: 384,
+            jpegQuality: 55,
+            lowMediaResolution: true,
+            minimizeThinking: true,
+            skipMeanDiffThreshold: 0.024f,
+            skipBlockRatioThreshold: 0.06f,
+            jumpMeanDiffThreshold: 0.14f,
+            jumpBlockRatioThreshold: 0.35f,
+            maxBackoffSeconds: 60,
+            bufferLowWatermark: 3,
+            aiGeneratedMixRatio: 0.6f,
+            hourlyRequestCap: 120,
+            quietIntervalMultiplier: 2f),
+        new AiCostProfileSpec(
+            AiCostProfile.Responsive,
+            "반응",
+            selectMaxDimension: 512,
+            generateMaxDimension: 768,
+            jpegQuality: 70,
+            lowMediaResolution: false,
+            minimizeThinking: true,
+            skipMeanDiffThreshold: 0.008f,
+            skipBlockRatioThreshold: 0.025f,
+            jumpMeanDiffThreshold: 0.08f,
+            jumpBlockRatioThreshold: 0.22f,
+            maxBackoffSeconds: 20,
+            bufferLowWatermark: 2,
+            aiGeneratedMixRatio: 1f,
+            hourlyRequestCap: 0,
+            quietIntervalMultiplier: 1f)
+    };
 
     private static readonly AiProviderPreset[] Presets =
     {
@@ -226,6 +333,111 @@ internal static class AiProviderConfig
     public static AiChatMode ClampChatMode(AiChatMode mode)
     {
         return mode == AiChatMode.GenerateWithAi ? AiChatMode.GenerateWithAi : AiChatMode.SelectExisting;
+    }
+
+    public static AiCostProfile ClampCostProfile(AiCostProfile profile)
+    {
+        int index = (int)profile;
+        return index >= 0 && index < CostProfiles.Length ? profile : AiCostProfile.Balanced;
+    }
+
+    public static AiCostProfileSpec GetCostProfileSpec(AiCostProfile profile)
+    {
+        int index = (int)ClampCostProfile(profile);
+        return CostProfiles[index];
+    }
+
+    public static string GetCostProfileLabel(AiCostProfile profile)
+    {
+        return GetCostProfileSpec(profile).DisplayName;
+    }
+
+    public static bool TryEstimateCostUsd(AiProviderKind provider, string model, AiTokenUsage usage, out double usd)
+    {
+        usd = 0d;
+        if (!usage.HasUsage)
+            return false;
+        if (provider == AiProviderKind.Ollama)
+            return true;
+        if (!TryGetEstimatedRatesPerMillion(provider, model, out double inputRate, out double cachedRate, out double outputRate))
+            return false;
+
+        int cachedInput = Math.Clamp(usage.CachedInputTokens, 0, Math.Max(0, usage.InputTokens));
+        int uncachedInput = Math.Max(0, usage.InputTokens - cachedInput);
+        int output = Math.Max(0, usage.OutputTokens);
+        usd = (uncachedInput * inputRate + cachedInput * cachedRate + output * outputRate) / 1_000_000d;
+        return true;
+    }
+
+    private static bool TryGetEstimatedRatesPerMillion(AiProviderKind provider, string model,
+        out double inputRate, out double cachedRate, out double outputRate)
+    {
+        inputRate = cachedRate = outputRate = 0d;
+        if (string.IsNullOrWhiteSpace(model))
+            return false;
+
+        string id = model.Trim().ToLowerInvariant();
+        int slash = id.LastIndexOf('/');
+        if (slash >= 0 && slash + 1 < id.Length)
+            id = id.Substring(slash + 1);
+
+        if (id.StartsWith("gemini-2.5-flash-lite", StringComparison.Ordinal))
+            return SetRates(0.10, 0.01, 0.40, out inputRate, out cachedRate, out outputRate);
+        if (id.Contains("flash-lite", StringComparison.Ordinal))
+            return SetRates(0.25, 0.025, 1.50, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gemini-2.5-flash", StringComparison.Ordinal))
+            return SetRates(0.30, 0.03, 2.50, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gemini-2.5-pro", StringComparison.Ordinal))
+            return SetRates(1.25, 0.125, 10.00, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gemini-2.0-flash", StringComparison.Ordinal))
+            return SetRates(0.10, 0.025, 0.40, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gemini-", StringComparison.Ordinal) && id.Contains("flash", StringComparison.Ordinal))
+            return SetRates(0.30, 0.03, 2.50, out inputRate, out cachedRate, out outputRate);
+
+        if (id.StartsWith("gpt-4.1-nano", StringComparison.Ordinal))
+            return SetRates(0.10, 0.025, 0.40, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-4.1-mini", StringComparison.Ordinal))
+            return SetRates(0.40, 0.10, 1.60, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-4.1", StringComparison.Ordinal))
+            return SetRates(2.00, 0.50, 8.00, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-4o-mini", StringComparison.Ordinal))
+            return SetRates(0.15, 0.075, 0.60, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-4o", StringComparison.Ordinal))
+            return SetRates(2.50, 1.25, 10.00, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-5-nano", StringComparison.Ordinal))
+            return SetRates(0.05, 0.005, 0.40, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("gpt-5-mini", StringComparison.Ordinal))
+            return SetRates(0.25, 0.025, 2.00, out inputRate, out cachedRate, out outputRate);
+
+        if (id.Contains("haiku-4", StringComparison.Ordinal))
+            return SetRates(1.00, 0.10, 5.00, out inputRate, out cachedRate, out outputRate);
+        if (id.Contains("haiku", StringComparison.Ordinal))
+            return SetRates(0.80, 0.08, 4.00, out inputRate, out cachedRate, out outputRate);
+        if (id.Contains("sonnet", StringComparison.Ordinal))
+            return SetRates(3.00, 0.30, 15.00, out inputRate, out cachedRate, out outputRate);
+
+        if (id.StartsWith("grok-4-fast", StringComparison.Ordinal))
+            return SetRates(0.20, 0.05, 0.50, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("grok-4", StringComparison.Ordinal))
+            return SetRates(3.00, 0.75, 15.00, out inputRate, out cachedRate, out outputRate);
+        if (id.StartsWith("grok-2-vision", StringComparison.Ordinal))
+            return SetRates(2.00, 2.00, 10.00, out inputRate, out cachedRate, out outputRate);
+
+        if (id.Contains("llama-4-scout", StringComparison.Ordinal))
+            return SetRates(0.11, 0.11, 0.34, out inputRate, out cachedRate, out outputRate);
+        if (id.Contains("llama-4-maverick", StringComparison.Ordinal))
+            return SetRates(0.20, 0.20, 0.60, out inputRate, out cachedRate, out outputRate);
+
+        return provider == AiProviderKind.Ollama;
+    }
+
+    private static bool SetRates(double input, double cached, double output,
+        out double inputRate, out double cachedRate, out double outputRate)
+    {
+        inputRate = input;
+        cachedRate = cached;
+        outputRate = output;
+        return true;
     }
 
     public static int NormalizeSampleInterval(int seconds)
