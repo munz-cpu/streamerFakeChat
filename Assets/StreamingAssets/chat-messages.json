@@ -1,0 +1,154 @@
+{
+  "gameExecutables": [],
+  "activity": {
+    "quietSeconds": [5, 9],
+    "burstSeconds": [2.5, 4.5],
+    "messageGapSeconds": [0.23, 1.65]
+  },
+  "situations": {
+    "opening": [
+      "방금 들어왔는데 뭐 하는 중이에요?",
+      "출석 도장 찍고 갑니다",
+      "오 방송 켜졌다",
+      "유하~",
+      "유하~",
+      "ㅇㅎ~",
+      "ㅎㅇㅎㅇ",
+      "ㅎㅇ",
+      "안녕하세요",
+      "1빠",
+      "트하~",
+      "오늘 방송은 몇 시까지인가요?"
+    ],
+    "idle": [
+      "●▅▇█▇▆▆▅▄▇",
+      "ㄵ",
+      "유튜브 보다 왔는데 생각보다 조용하네요.",
+      "물 한 모금 마시고 가요",
+      "저는 여기서 기다릴게요"
+    ],
+    "gameStarted": [
+      "이게 뭔 겜인가요",
+      "로딩 동안 출석하고 갑니다",
+      "오늘 플레이 기대할게요"
+    ],
+    "playing": [
+      "이 게임은 볼수록 재밌더라",
+      "천천히 해요 응원 중",
+      "오늘은 어디까지 해보나요?",
+      "계속 보니까 나도 하고 싶다"
+    ],
+    "gameEnded": [
+      "오늘 게임 재밌게 봤어요",
+      "다시켜라",
+      "수고했어요 방장"
+    ]
+  },
+  "reactions": {
+    "mocking": [
+      "ㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋ",
+      "허~접ㅋ",
+      "수듄ㅋㅋㅋ",
+      "앜ㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋ",
+      "ㅋㅋㅋㅋㅋ",
+      "ㅋ",
+      "왘ㅋㅋㅋㅋㅋㅋ",
+      "엌ㅋㅋㅋㅋ",
+      "엄ㅋㅋㅋ",
+      "이게 뭐냐ㅋㅋㅋㅋㅋ",
+      "그거 그렇게 하는 거 아닌데 ㅋㅋ"
+    ],
+    "awe": [
+      "오",
+      "와",
+      "ㄷㄷ",
+      "와 미쳤다",
+      "이게 뭐야",
+      "키야",
+      "ㅘ",
+      "이야",
+      "ㅣㅑ",
+      "캬~",
+      "캬",
+      "이거지",
+      "와 지린다",
+      "형 날 가져",
+      "와"
+    ],
+    "sadness": [
+      "아이고 ㅠㅠ",
+      "ㅠㅠ",
+      "마음이 좀 짠하네요",
+      "아이고 힘 빠진다 ㅠ",
+      "ㄲㅂ",
+      "ㄲㅃ",
+      "아 ㄲㅂ",
+      "ㅏ",
+      "아이고",
+      "ㅏ 아쉽다",
+      "ㅏㅏㅏ"
+    ],
+    "disappointment": [
+      "아쉽다",
+      "아 이건 좀 아쉽네",
+      "아 거의 됐는데",
+      "조금만 더 갔으면 됐다",
+      "와 진짜 한 끗 차이네",
+      "괜찮아요 다음에"
+    ]
+  },
+  "geminiSituations": [
+    {
+      "id": "home_run",
+      "description": "A visible baseball home run notification or result banner for the current play.",
+      "messages": [
+        "와 홈런!",
+        "제대로 맞았다",
+        "이걸 담장 밖으로 넘기네"
+      ]
+    },
+    {
+      "id": "goal",
+      "description": "An explicit goal scored announcement for the current soccer play, not just a scoreboard.",
+      "messages": [
+        "골 들어갔다!",
+        "와 이게 들어가네",
+        "마무리 좋았다"
+      ]
+    },
+    {
+      "id": "victory",
+      "description": "A clear match result screen showing victory for the local player or team.",
+      "messages": [
+        "승리 축하해요!",
+        "마무리 좋았다",
+        "수고했어요 방장"
+      ]
+    },
+    {
+      "id": "defeat",
+      "description": "A clear match result screen showing defeat for the local player or team.",
+      "messages": [
+        "아쉽다 다음 판 가죠",
+        "수고했어요",
+        "다음 판은 또 모르죠"
+      ]
+    },
+    {
+      "id": "lobby",
+      "description": "A clearly visible game lobby, team selection, or matchmaking screen before a match.",
+      "messages": [
+        "매칭 기다리는 중인가요?",
+        "이번 판 기대 중",
+        "한숨 돌리고 갑시다"
+      ]
+    }
+  ]
+}
