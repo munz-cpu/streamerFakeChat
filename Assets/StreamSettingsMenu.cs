@@ -15,6 +15,7 @@ internal sealed class AiSettingsCallbacks
     public Action CancelModelFetch;
     public Action<AiChatMode> ChangeChatMode;
     public Action<AiScreenSource> ToggleScreenSource;
+    public Action<AiCostProfile> SelectCostProfile;
     public Action<int> StepSampleInterval;
 }
 
@@ -29,8 +30,9 @@ internal sealed class StreamSettingsMenu
     private static readonly Color LiveStartTextColor = new Color32(186, 24, 42, 255);
     private static readonly Color PaleRedButtonColor = new Color32(255, 239, 240, 255);
     private const int SettingsRows = 11;
-    private const int AiRows = 11;
+    private const int BaseAiRows = 11;
     private const int AiScreenSourcesRow = 7;
+    private const int AiCostProfilesRow = 8;
     private const int ModelPickerRows = 10;
     private const int ModelsPerPage = 7;
     private static readonly Vector2 SettingsSize = new Vector2(280f, 32f * SettingsRows);
@@ -38,6 +40,8 @@ internal sealed class StreamSettingsMenu
     private static readonly Vector2 ToolbarSize = new Vector2(290f, 73f);
     private static readonly AiScreenSource[] ScreenSources =
         { AiScreenSource.RegisteredGame, AiScreenSource.Browser, AiScreenSource.OtherApp };
+    private static readonly AiCostProfile[] CostProfiles =
+        { AiCostProfile.Economy, AiCostProfile.Balanced, AiCostProfile.Responsive };
 
     private readonly Font font;
     private readonly GameObject canvas;
@@ -58,7 +62,9 @@ internal sealed class StreamSettingsMenu
     private readonly Text aiChatModeGenerateLabel;
     private readonly Text aiIntervalLabel;
     private readonly Text[] aiScreenSourceLabels = new Text[ScreenSources.Length];
+    private readonly Text[] aiCostProfileLabels = new Text[CostProfiles.Length];
     private readonly Text aiStatus;
+    private readonly int aiRows;
     private readonly InputField aiModelSearchInput;
     private readonly Button[] aiModelSlotButtons = new Button[ModelsPerPage];
     private readonly Text[] aiModelSlotLabels = new Text[ModelsPerPage];
@@ -73,6 +79,7 @@ internal sealed class StreamSettingsMenu
     private int aiSampleInterval = AiProviderConfig.DefaultSampleIntervalSeconds;
     private string aiConnectionStatus;
     private string aiAnalysisStatus;
+    private string aiCostSummary;
     private string aiInlineNotice;
     private readonly RectTransform positionPanel;
     private readonly RectTransform donationPanel;
@@ -123,7 +130,7 @@ internal sealed class StreamSettingsMenu
         Action<ChatActivity> changeActivity, Action editPosition, Action reload, Action testDonation,
         Action<Rect> savePosition, Action cancelPosition, Action back, Action editDonation,
         Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks, Button[] aiScreenSourceButtons,
-        Action<ChatTextOption, int> changeChatTextStyle, Action toggleDebug)
+        Button[] aiCostProfileButtons, Action<ChatTextOption, int> changeChatTextStyle, Action toggleDebug)
     {
         this.font = font;
         this.aiCallbacks = aiCallbacks;
@@ -205,46 +212,53 @@ internal sealed class StreamSettingsMenu
         CreateButton(CreateCell(chatTextPanel, "Back", 5, 6, 0f, 1f), "돌아가기", () => SetChatTextEditing(false));
         SetChatTextEditing(false);
 
+        bool hasCostProfileRow = HasAnyButton(aiCostProfileButtons);
+        aiRows = hasCostProfileRow ? BaseAiRows + 1 : BaseAiRows;
+        int actionRow = hasCostProfileRow ? 9 : 8;
+        int statusRow = hasCostProfileRow ? 10 : 9;
+
         aiPanel = CreateRect(canvas.transform, "AI Settings", center, center);
-        aiPanel.sizeDelta = AiPanelSize + Vector2.up * 32f;
+        aiPanel.sizeDelta = AiPanelSize + Vector2.up * (hasCostProfileRow ? 64f : 32f);
         AddSurface(aiPanel, Color.white, 1f);
 
-        aiPrivacyNotice = CreateText(CreateCell(aiPanel, "Upload Notice", 0, AiRows, 0f, 1f),
+        aiPrivacyNotice = CreateText(CreateCell(aiPanel, "Upload Notice", 0, aiRows, 0f, 1f),
             "허용한 활성 창을 선택한 AI 서버로 전송합니다.", 12, LabelColor);
 
-        CreateButton(CreateCell(aiPanel, "Prev Provider", 1, AiRows, 0f, .16f), "◀",
+        CreateButton(CreateCell(aiPanel, "Prev Provider", 1, aiRows, 0f, .16f), "◀",
             () => StepAiProvider(-1));
-        aiProviderLabel = CreateText(CreateCell(aiPanel, "Provider Label", 1, AiRows, .16f, .84f),
+        aiProviderLabel = CreateText(CreateCell(aiPanel, "Provider Label", 1, aiRows, .16f, .84f),
             "Google Gemini", 13, LabelColor);
-        CreateButton(CreateCell(aiPanel, "Next Provider", 1, AiRows, .84f, 1f), "▶",
+        CreateButton(CreateCell(aiPanel, "Next Provider", 1, aiRows, .84f, 1f), "▶",
             () => StepAiProvider(1));
 
-        aiBaseUrlInput = CreateInputField(CreateCell(aiPanel, "Base URL", 2, AiRows, 0f, 1f),
+        aiBaseUrlInput = CreateInputField(CreateCell(aiPanel, "Base URL", 2, aiRows, 0f, 1f),
             "API Base URL (예: https://api.openai.com/v1)", password: false, out _);
 
-        aiModelInput = CreateInputField(CreateCell(aiPanel, "Model ID", 3, AiRows, 0f, .72f),
+        aiModelInput = CreateInputField(CreateCell(aiPanel, "Model ID", 3, aiRows, 0f, .72f),
             "모델 ID 입력", password: false, out _);
-        CreateButton(CreateCell(aiPanel, "Fetch Models", 3, AiRows, .72f, 1f), "목록 조회", OpenModelPicker);
+        CreateButton(CreateCell(aiPanel, "Fetch Models", 3, aiRows, .72f, 1f), "목록 조회", OpenModelPicker);
 
-        aiKeyInput = CreateInputField(CreateCell(aiPanel, "API Key", 4, AiRows, 0f, 1f),
+        aiKeyInput = CreateInputField(CreateCell(aiPanel, "API Key", 4, aiRows, 0f, 1f),
             "API 키", password: true, out aiKeyPlaceholder);
 
-        CreateText(CreateCell(aiPanel, "Chat Mode Label", 5, AiRows, 0f, .28f), "채팅 방식", 12, LabelColor);
-        aiChatModeExistingLabel = CreateButton(CreateCell(aiPanel, "Mode Existing", 5, AiRows, .28f, .64f),
+        CreateText(CreateCell(aiPanel, "Chat Mode Label", 5, aiRows, 0f, .28f), "채팅 방식", 12, LabelColor);
+        aiChatModeExistingLabel = CreateButton(CreateCell(aiPanel, "Mode Existing", 5, aiRows, .28f, .64f),
             "기존 문구", () => TrySelectChatMode(AiChatMode.SelectExisting));
-        aiChatModeGenerateLabel = CreateButton(CreateCell(aiPanel, "Mode Generate", 5, AiRows, .64f, 1f),
+        aiChatModeGenerateLabel = CreateButton(CreateCell(aiPanel, "Mode Generate", 5, aiRows, .64f, 1f),
             "AI 생성", () => TrySelectChatMode(AiChatMode.GenerateWithAi));
 
-        CreateButton(CreateCell(aiPanel, "Decrease Interval", 6, AiRows, 0f, .18f), "−",
+        CreateButton(CreateCell(aiPanel, "Decrease Interval", 6, aiRows, 0f, .18f), "−",
             () => aiCallbacks?.StepSampleInterval?.Invoke(-1));
-        aiIntervalLabel = CreateText(CreateCell(aiPanel, "Sample Interval", 6, AiRows, .18f, .82f),
+        aiIntervalLabel = CreateText(CreateCell(aiPanel, "Sample Interval", 6, aiRows, .18f, .82f),
             $"분석 주기 {AiProviderConfig.DefaultSampleIntervalSeconds}초", 13, LabelColor);
-        CreateButton(CreateCell(aiPanel, "Increase Interval", 6, AiRows, .82f, 1f), "+",
+        CreateButton(CreateCell(aiPanel, "Increase Interval", 6, aiRows, .82f, 1f), "+",
             () => aiCallbacks?.StepSampleInterval?.Invoke(1));
 
         BindAiScreenSourceButtons(aiScreenSourceButtons);
+        if (hasCostProfileRow)
+            BindAiCostProfileButtons(aiCostProfileButtons);
 
-        CreateButton(CreateCell(aiPanel, "Connect", 8, AiRows, 0f, .36f), "저장 및 연결", () =>
+        CreateButton(CreateCell(aiPanel, "Connect", actionRow, aiRows, 0f, .36f), "저장 및 연결", () =>
         {
             aiInlineNotice = null;
             if (aiCallbacks?.SaveAndConnect == null)
@@ -259,7 +273,7 @@ internal sealed class StreamSettingsMenu
             }
             RefreshAiStatusText();
         }, primary: true);
-        CreateButton(CreateCell(aiPanel, "Disable", 8, AiRows, .36f, .7f), "끄기 · 키 삭제", () =>
+        CreateButton(CreateCell(aiPanel, "Disable", actionRow, aiRows, .36f, .7f), "끄기 · 키 삭제", () =>
         {
             aiInlineNotice = null;
             if (aiCallbacks?.DisableAndClearKey != null && aiCallbacks.DisableAndClearKey(draftProvider))
@@ -267,9 +281,9 @@ internal sealed class StreamSettingsMenu
             UpdateAiKeyPlaceholder(draftProvider, AiKeyStore.HasKey(draftProvider));
             RefreshAiStatusText();
         });
-        CreateButton(CreateCell(aiPanel, "Back", 8, AiRows, .7f, 1f), "돌아가기", () => SetAiEditing(false));
+        CreateButton(CreateCell(aiPanel, "Back", actionRow, aiRows, .7f, 1f), "돌아가기", () => SetAiEditing(false));
 
-        aiStatus = CreateText(CreateCellRange(aiPanel, "AI Status", 9, 2, AiRows, 0f, 1f), "", 12, LabelColor);
+        aiStatus = CreateText(CreateCellRange(aiPanel, "AI Status", statusRow, 2, aiRows, 0f, 1f), "", 12, LabelColor);
         RefreshChatModeButtons();
 
         aiModelPickerPanel = CreateRect(canvas.transform, "AI Model Picker", center, center);
@@ -383,8 +397,22 @@ internal sealed class StreamSettingsMenu
         RefreshAiStatusText();
     }
 
+    private static bool HasAnyButton(Button[] buttons)
+    {
+        if (buttons == null)
+            return false;
+        foreach (Button button in buttons)
+        {
+            if (button != null)
+                return true;
+        }
+        return false;
+    }
+
     private void BindAiScreenSourceButtons(Button[] buttons)
     {
+        if (buttons == null)
+            return;
         int count = Mathf.Min(buttons.Length, ScreenSources.Length);
         for (int i = 0; i < count; i++)
         {
@@ -395,13 +423,38 @@ internal sealed class StreamSettingsMenu
             AiScreenSource source = ScreenSources[i];
             var rect = (RectTransform)button.transform;
             rect.SetParent(aiPanel, false);
-            SetCellLayout(rect, AiScreenSourcesRow, 1, AiRows, (float)i / ScreenSources.Length,
+            SetCellLayout(rect, AiScreenSourcesRow, 1, aiRows, (float)i / ScreenSources.Length,
                 (float)(i + 1) / ScreenSources.Length);
             button.image.sprite = roundedSurface;
             button.image.type = Image.Type.Sliced;
             button.image.pixelsPerUnitMultiplier = 2f;
             button.onClick.AddListener(() => aiCallbacks?.ToggleScreenSource?.Invoke(source));
             aiScreenSourceLabels[i] = button.GetComponentInChildren<Text>(true);
+            button.gameObject.SetActive(true);
+        }
+    }
+
+    private void BindAiCostProfileButtons(Button[] buttons)
+    {
+        if (buttons == null)
+            return;
+        int count = Mathf.Min(buttons.Length, CostProfiles.Length);
+        for (int i = 0; i < count; i++)
+        {
+            Button button = buttons[i];
+            if (button == null)
+                continue;
+
+            AiCostProfile profile = CostProfiles[i];
+            var rect = (RectTransform)button.transform;
+            rect.SetParent(aiPanel, false);
+            SetCellLayout(rect, AiCostProfilesRow, 1, aiRows, (float)i / CostProfiles.Length,
+                (float)(i + 1) / CostProfiles.Length);
+            button.image.sprite = roundedSurface;
+            button.image.type = Image.Type.Sliced;
+            button.image.pixelsPerUnitMultiplier = 2f;
+            button.onClick.AddListener(() => aiCallbacks?.SelectCostProfile?.Invoke(profile));
+            aiCostProfileLabels[i] = button.GetComponentInChildren<Text>(true);
             button.gameObject.SetActive(true);
         }
     }
@@ -421,8 +474,23 @@ internal sealed class StreamSettingsMenu
         }
     }
 
+    public void UpdateAiCostProfile(AiCostProfile selected)
+    {
+        AiCostProfile clamped = AiProviderConfig.ClampCostProfile(selected);
+        for (int i = 0; i < aiCostProfileLabels.Length; i++)
+        {
+            Text label = aiCostProfileLabels[i];
+            if (label == null)
+                continue;
+
+            AiCostProfile profile = CostProfiles[i];
+            label.text = $"비용 · {AiProviderConfig.GetCostProfileLabel(profile)}";
+            SetActivitySelected(label, profile == clamped);
+        }
+    }
+
     public void UpdateAiLiveState(bool connected, AiChatMode chatMode, int sampleIntervalSeconds,
-        string connection, string analysis)
+        string connection, string analysis, string costSummary)
     {
         bool modeChanged = aiConnected != connected || aiChatMode != chatMode;
         if (aiConnected != connected && connected)
@@ -439,10 +507,11 @@ internal sealed class StreamSettingsMenu
             aiIntervalLabel.text = $"분석 주기 {sampleIntervalSeconds}초";
         }
 
-        if (aiConnectionStatus != connection || aiAnalysisStatus != analysis)
+        if (aiConnectionStatus != connection || aiAnalysisStatus != analysis || aiCostSummary != costSummary)
         {
             aiConnectionStatus = connection;
             aiAnalysisStatus = analysis;
+            aiCostSummary = costSummary;
             RefreshAiStatusText();
         }
     }
@@ -608,6 +677,8 @@ internal sealed class StreamSettingsMenu
         string baseText = string.IsNullOrEmpty(aiAnalysisStatus)
             ? (aiConnectionStatus ?? string.Empty)
             : aiConnectionStatus + "\n" + aiAnalysisStatus;
+        if (!string.IsNullOrEmpty(aiCostSummary))
+            baseText = string.IsNullOrEmpty(baseText) ? aiCostSummary : baseText + "\n" + aiCostSummary;
         aiStatus.text = string.IsNullOrEmpty(aiInlineNotice)
             ? baseText
             : string.IsNullOrEmpty(baseText) ? aiInlineNotice : baseText + "\n" + aiInlineNotice;
@@ -666,8 +737,8 @@ internal sealed class StreamSettingsMenu
     public float ApplyScale(float requestedScale, Vector2Int viewport)
     {
         const float margin = 8f;
-        float maxWidth = Mathf.Max(ToolbarSize.x, AiPanelSize.x);
-        float maxHeight = Mathf.Max(SettingsSize.y, AiPanelSize.y);
+        float maxWidth = Mathf.Max(ToolbarSize.x, aiPanel.sizeDelta.x);
+        float maxHeight = Mathf.Max(SettingsSize.y, aiPanel.sizeDelta.y);
         float fitScale = Mathf.Min((viewport.x - margin) / maxWidth, (viewport.y - margin) / maxHeight);
         overlay.scaleFactor = Mathf.Min(requestedScale, Mathf.Max(.1f, fitScale));
         return overlay.scaleFactor;

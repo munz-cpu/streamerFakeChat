@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -13,8 +14,48 @@ internal struct AiHttpResponse
     public bool Succeeded;
     public bool Canceled;
     public long StatusCode;
+    public int RetryAfterSeconds;
     public string Body;
     public string Error;
+}
+
+internal struct AiTokenUsage
+{
+    public bool HasUsage;
+    public int InputTokens;
+    public int CachedInputTokens;
+    public int OutputTokens;
+    public int ThinkingTokens;
+}
+
+internal enum AiThinkingMode
+{
+    None = 0,
+    GeminiBudgetZero = 1,
+    GeminiLevelMinimal = 2,
+    GeminiLevelLow = 3,
+    OpenAiEffortMinimal = 4,
+    OpenAiEffortLow = 5
+}
+
+internal struct AiRequestOptions
+{
+    public int MaxOutputTokens;
+    public bool LowMediaResolution;
+    public bool IncludeJsonObjectFormat;
+    public bool UseMaxCompletionTokens;
+    public AiThinkingMode ThinkingMode;
+}
+
+[Flags]
+internal enum AiParamErrorKind
+{
+    None = 0,
+    ResponseFormat = 1,
+    Thinking = 2,
+    MediaResolution = 4,
+    ImageDetail = 8,
+    MaxTokens = 16
 }
 
 internal sealed class AiRequestHandle
@@ -76,6 +117,15 @@ internal static class AiApiTransport
     {
         public GeminiCandidate[] candidates = null;
         public GeminiPromptFeedback promptFeedback = null;
+        public GeminiUsageMetadata usageMetadata = null;
+    }
+    [Serializable] private sealed class GeminiUsageMetadata
+    {
+        public int promptTokenCount = 0;
+        public int candidatesTokenCount = 0;
+        public int thoughtsTokenCount = 0;
+        public int cachedContentTokenCount = 0;
+        public int totalTokenCount = 0;
     }
     [Serializable] private sealed class GeminiPromptFeedback { public string blockReason = null; }
     [Serializable] private sealed class GeminiCandidate
@@ -102,6 +152,23 @@ internal static class AiApiTransport
     [Serializable] private sealed class OpenAiResponse
     {
         public OpenAiChoice[] choices = null;
+        public OpenAiUsage usage = null;
+    }
+    [Serializable] private sealed class OpenAiUsage
+    {
+        public int prompt_tokens = 0;
+        public int completion_tokens = 0;
+        public int total_tokens = 0;
+        public OpenAiPromptTokensDetails prompt_tokens_details = null;
+        public OpenAiCompletionTokensDetails completion_tokens_details = null;
+    }
+    [Serializable] private sealed class OpenAiPromptTokensDetails
+    {
+        public int cached_tokens = 0;
+    }
+    [Serializable] private sealed class OpenAiCompletionTokensDetails
+    {
+        public int reasoning_tokens = 0;
     }
     [Serializable] private sealed class OpenAiChoice
     {
@@ -126,6 +193,14 @@ internal static class AiApiTransport
     {
         public AnthropicContentBlock[] content = null;
         public string stop_reason = null;
+        public AnthropicUsage usage = null;
+    }
+    [Serializable] private sealed class AnthropicUsage
+    {
+        public int input_tokens = 0;
+        public int output_tokens = 0;
+        public int cache_creation_input_tokens = 0;
+        public int cache_read_input_tokens = 0;
     }
     [Serializable] private sealed class AnthropicContentBlock
     {
@@ -198,24 +273,24 @@ internal static class AiApiTransport
     }
 
     public static string BuildVisionRequestBody(AiApiProtocol protocol, string model, string systemPrompt,
-        string userPrompt, byte[] jpeg, string geminiSchemaJson, bool includeJsonObjectFormat)
+        string userPrompt, byte[] jpeg, string geminiSchemaJson, AiRequestOptions options)
     {
         string base64 = Convert.ToBase64String(jpeg);
         switch (protocol)
         {
             case AiApiProtocol.Gemini:
-                return BuildGeminiBody(systemPrompt, userPrompt, base64, geminiSchemaJson);
+                return BuildGeminiBody(systemPrompt, userPrompt, base64, geminiSchemaJson, options);
             case AiApiProtocol.Anthropic:
-                return BuildAnthropicBody(model, systemPrompt, userPrompt, base64);
+                return BuildAnthropicBody(model, systemPrompt, userPrompt, base64, options);
             default:
-                return BuildOpenAiBody(model, systemPrompt, userPrompt, base64, includeJsonObjectFormat);
+                return BuildOpenAiBody(model, systemPrompt, userPrompt, base64, options);
         }
     }
 
     private static string BuildGeminiBody(string systemPrompt, string userPrompt, string base64Jpeg,
-        string geminiSchemaJson)
+        string geminiSchemaJson, AiRequestOptions options)
     {
-        var sb = new StringBuilder(base64Jpeg.Length + userPrompt.Length + 512);
+        var sb = new StringBuilder(base64Jpeg.Length + userPrompt.Length + 640);
         sb.Append('{');
         if (!string.IsNullOrEmpty(systemPrompt))
         {
@@ -233,14 +308,35 @@ internal static class AiApiTransport
             sb.Append(",\"responseJsonSchema\":");
             sb.Append(geminiSchemaJson);
         }
+        if (options.MaxOutputTokens > 0)
+        {
+            sb.Append(",\"maxOutputTokens\":");
+            sb.Append(options.MaxOutputTokens);
+        }
+        if (options.LowMediaResolution)
+        {
+            sb.Append(",\"mediaResolution\":\"MEDIA_RESOLUTION_LOW\"");
+        }
+        switch (options.ThinkingMode)
+        {
+            case AiThinkingMode.GeminiBudgetZero:
+                sb.Append(",\"thinkingConfig\":{\"thinkingBudget\":0}");
+                break;
+            case AiThinkingMode.GeminiLevelMinimal:
+                sb.Append(",\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}");
+                break;
+            case AiThinkingMode.GeminiLevelLow:
+                sb.Append(",\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}");
+                break;
+        }
         sb.Append("}}");
         return sb.ToString();
     }
 
     private static string BuildOpenAiBody(string model, string systemPrompt, string userPrompt, string base64Jpeg,
-        bool includeJsonObjectFormat)
+        AiRequestOptions options)
     {
-        var sb = new StringBuilder(base64Jpeg.Length + userPrompt.Length + 512);
+        var sb = new StringBuilder(base64Jpeg.Length + userPrompt.Length + 640);
         sb.Append("{\"model\":");
         AppendQuotedJson(sb, model);
         sb.Append(",\"messages\":[");
@@ -254,20 +350,34 @@ internal static class AiApiTransport
         AppendQuotedJson(sb, userPrompt);
         sb.Append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
         sb.Append(base64Jpeg);
-        sb.Append("\"}}]}]");
-        if (includeJsonObjectFormat)
+        sb.Append('"');
+        if (options.LowMediaResolution)
+            sb.Append(",\"detail\":\"low\"");
+        sb.Append("}}]}]");
+        if (options.MaxOutputTokens > 0)
+        {
+            sb.Append(options.UseMaxCompletionTokens ? ",\"max_completion_tokens\":" : ",\"max_tokens\":");
+            sb.Append(options.MaxOutputTokens);
+        }
+        if (options.ThinkingMode == AiThinkingMode.OpenAiEffortMinimal)
+            sb.Append(",\"reasoning_effort\":\"minimal\"");
+        else if (options.ThinkingMode == AiThinkingMode.OpenAiEffortLow)
+            sb.Append(",\"reasoning_effort\":\"low\"");
+        if (options.IncludeJsonObjectFormat)
             sb.Append(",\"response_format\":{\"type\":\"json_object\"}");
         sb.Append('}');
         return sb.ToString();
     }
 
-    private static string BuildAnthropicBody(string model, string systemPrompt, string userPrompt, string base64Jpeg)
+    private static string BuildAnthropicBody(string model, string systemPrompt, string userPrompt, string base64Jpeg,
+        AiRequestOptions options)
     {
+        int maxTokens = options.MaxOutputTokens > 0 ? options.MaxOutputTokens : AnthropicMaxTokens;
         var sb = new StringBuilder(base64Jpeg.Length + userPrompt.Length + 512);
         sb.Append("{\"model\":");
         AppendQuotedJson(sb, model);
         sb.Append(",\"max_tokens\":");
-        sb.Append(AnthropicMaxTokens);
+        sb.Append(maxTokens);
         if (!string.IsNullOrEmpty(systemPrompt))
         {
             sb.Append(",\"system\":");
@@ -330,6 +440,7 @@ internal static class AiApiTransport
                 Succeeded = !canceled && web.result == UnityWebRequest.Result.Success,
                 Canceled = canceled,
                 StatusCode = web.responseCode,
+                RetryAfterSeconds = ParseRetryAfterSeconds(web.GetResponseHeader("Retry-After")),
                 Body = body,
                 Error = web.error
             });
@@ -394,11 +505,24 @@ internal static class AiApiTransport
                 ? await response.Content.ReadAsStringAsync().ConfigureAwait(false)
                 : string.Empty;
             int code = (int)response.StatusCode;
+            int retryAfter = 0;
+            if (response.Headers.RetryAfter != null)
+            {
+                if (response.Headers.RetryAfter.Delta.HasValue)
+                {
+                    retryAfter = ClampRetryAfter(response.Headers.RetryAfter.Delta.Value.TotalSeconds);
+                }
+                else if (response.Headers.RetryAfter.Date.HasValue)
+                {
+                    retryAfter = ClampRetryAfter((response.Headers.RetryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds);
+                }
+            }
             return new AiHttpResponse
             {
                 Succeeded = response.IsSuccessStatusCode,
                 Canceled = false,
                 StatusCode = code,
+                RetryAfterSeconds = retryAfter,
                 Body = body,
                 Error = response.IsSuccessStatusCode ? null : response.ReasonPhrase
             };
@@ -661,14 +785,159 @@ internal static class AiApiTransport
         return null;
     }
 
-    public static bool IsResponseFormatError(long statusCode, string body)
+    public static bool TryExtractUsage(AiApiProtocol protocol, string responseJson, out AiTokenUsage usage)
     {
-        if (statusCode != 400 || string.IsNullOrEmpty(body))
+        usage = default;
+        if (string.IsNullOrWhiteSpace(responseJson))
             return false;
 
-        return body.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0
-            || body.IndexOf("json_object", StringComparison.OrdinalIgnoreCase) >= 0
-            || body.IndexOf("responseJsonSchema", StringComparison.OrdinalIgnoreCase) >= 0;
+        try
+        {
+            switch (protocol)
+            {
+                case AiApiProtocol.Gemini:
+                {
+                    var response = new GeminiResponse();
+                    JsonUtility.FromJsonOverwrite(responseJson, response);
+                    GeminiUsageMetadata meta = response.usageMetadata;
+                    if (meta == null)
+                        return false;
+                    int input = Math.Max(0, meta.promptTokenCount);
+                    int cached = Math.Clamp(meta.cachedContentTokenCount, 0, input);
+                    int thinking = Math.Max(0, meta.thoughtsTokenCount);
+                    int output = Math.Max(0, meta.candidatesTokenCount) + thinking;
+                    if (input == 0 && output == 0 && meta.totalTokenCount <= 0)
+                        return false;
+                    usage = new AiTokenUsage
+                    {
+                        HasUsage = true,
+                        InputTokens = input,
+                        CachedInputTokens = cached,
+                        OutputTokens = output,
+                        ThinkingTokens = thinking
+                    };
+                    return true;
+                }
+                case AiApiProtocol.Anthropic:
+                {
+                    var response = new AnthropicResponse();
+                    JsonUtility.FromJsonOverwrite(responseJson, response);
+                    AnthropicUsage meta = response.usage;
+                    if (meta == null)
+                        return false;
+                    int cached = Math.Max(0, meta.cache_read_input_tokens);
+                    int input = Math.Max(0, meta.input_tokens) + Math.Max(0, meta.cache_creation_input_tokens) + cached;
+                    int output = Math.Max(0, meta.output_tokens);
+                    if (input == 0 && output == 0)
+                        return false;
+                    usage = new AiTokenUsage
+                    {
+                        HasUsage = true,
+                        InputTokens = input,
+                        CachedInputTokens = cached,
+                        OutputTokens = output,
+                        ThinkingTokens = 0
+                    };
+                    return true;
+                }
+                default:
+                {
+                    var response = new OpenAiResponse();
+                    JsonUtility.FromJsonOverwrite(responseJson, response);
+                    OpenAiUsage meta = response.usage;
+                    if (meta == null)
+                        return false;
+                    int input = Math.Max(0, meta.prompt_tokens);
+                    int cached = Math.Clamp(meta.prompt_tokens_details?.cached_tokens ?? 0, 0, input);
+                    int output = Math.Max(0, meta.completion_tokens);
+                    int thinking = Math.Clamp(meta.completion_tokens_details?.reasoning_tokens ?? 0, 0, output);
+                    if (input == 0 && output == 0 && meta.total_tokens <= 0)
+                        return false;
+                    usage = new AiTokenUsage
+                    {
+                        HasUsage = true,
+                        InputTokens = input,
+                        CachedInputTokens = cached,
+                        OutputTokens = output,
+                        ThinkingTokens = thinking
+                    };
+                    return true;
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    public static AiParamErrorKind ClassifyParameterError(long statusCode, string body)
+    {
+        if (statusCode != 400 || string.IsNullOrEmpty(body))
+            return AiParamErrorKind.None;
+
+        AiParamErrorKind flags = AiParamErrorKind.None;
+        if (ContainsIgnoreCase(body, "response_format")
+            || ContainsIgnoreCase(body, "json_object")
+            || ContainsIgnoreCase(body, "responseJsonSchema"))
+        {
+            flags |= AiParamErrorKind.ResponseFormat;
+        }
+        if (ContainsIgnoreCase(body, "thinkingConfig")
+            || ContainsIgnoreCase(body, "thinkingBudget")
+            || ContainsIgnoreCase(body, "thinkingLevel")
+            || ContainsIgnoreCase(body, "reasoning_effort")
+            || (ContainsIgnoreCase(body, "thinking") && (ContainsIgnoreCase(body, "unsupported") || ContainsIgnoreCase(body, "invalid") || ContainsIgnoreCase(body, "budget") || ContainsIgnoreCase(body, "level"))))
+        {
+            flags |= AiParamErrorKind.Thinking;
+        }
+        if (ContainsIgnoreCase(body, "mediaResolution") || ContainsIgnoreCase(body, "media_resolution"))
+        {
+            flags |= AiParamErrorKind.MediaResolution;
+        }
+        if (ContainsIgnoreCase(body, "detail")
+            && (ContainsIgnoreCase(body, "image") || ContainsIgnoreCase(body, "invalid")
+                || ContainsIgnoreCase(body, "unknown") || ContainsIgnoreCase(body, "unsupported")))
+        {
+            flags |= AiParamErrorKind.ImageDetail;
+        }
+        if (ContainsIgnoreCase(body, "max_tokens")
+            || ContainsIgnoreCase(body, "max_completion_tokens")
+            || ContainsIgnoreCase(body, "maxOutputTokens"))
+        {
+            flags |= AiParamErrorKind.MaxTokens;
+        }
+        return flags;
+    }
+
+    private static bool ContainsIgnoreCase(string text, string value)
+    {
+        return text.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static int ParseRetryAfterSeconds(string headerValue)
+    {
+        if (string.IsNullOrWhiteSpace(headerValue))
+            return 0;
+
+        string trimmed = headerValue.Trim();
+        if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+            return ClampRetryAfter(seconds);
+        if (DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset date))
+            return ClampRetryAfter((date - DateTimeOffset.UtcNow).TotalSeconds);
+        return 0;
+    }
+
+    private static int ClampRetryAfter(double seconds)
+    {
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0d)
+            return 0;
+        return (int)Math.Min(600d, Math.Ceiling(seconds));
+    }
+
+    public static bool IsResponseFormatError(long statusCode, string body)
+    {
+        return (ClassifyParameterError(statusCode, body) & AiParamErrorKind.ResponseFormat) != 0;
     }
 
     public static string DescribeFailure(AiProviderKind kind, bool isLocalHttp, AiHttpResponse response, out bool rejected)
