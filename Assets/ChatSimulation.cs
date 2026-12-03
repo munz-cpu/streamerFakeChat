@@ -6,6 +6,9 @@ using Random = UnityEngine.Random;
 
 internal sealed class ChatSimulation
 {
+    private const string NarakReactionId = "narak";
+    private const float FallbackNarakChance = .05f;
+
     private enum Situation { Opening, Idle, GameStarted, Playing, GameBackground, GameEnded }
 
     [Serializable]
@@ -84,6 +87,7 @@ internal sealed class ChatSimulation
         public string[] awe = null;
         public string[] sadness = null;
         public string[] disappointment = null;
+        public string[] narak = null;
 
         public GeminiSituation[] GetChoices()
         {
@@ -92,7 +96,8 @@ internal sealed class ChatSimulation
                 Choice("mocking", "비웃음", "Playful laughter at a visibly funny mishap or clumsy mistake.", mocking),
                 Choice("awe", "감탄", "Surprise or admiration at a clearly extraordinary, skillful, or unexpected moment.", awe),
                 Choice("sadness", "슬픔", "Sadness after a clearly upsetting or serious setback or a visibly somber scene.", sadness),
-                Choice("disappointment", "아쉬움", "Frustration or regret after a close miss, a wasted chance, or a narrow loss.", disappointment)
+                Choice("disappointment", "아쉬움", "Frustration or regret after a close miss, a wasted chance, or a narrow loss.", disappointment),
+                Choice(NarakReactionId, "나락", "Playful live-chat pile-on after a conspicuous blunder or dramatic self-inflicted collapse.", narak)
             }, choice => choice.messages.Length > 0);
         }
 
@@ -115,6 +120,7 @@ internal sealed class ChatSimulation
     private readonly Viewer[] viewers;
     private readonly MessageGroups messages;
     private readonly string[] reactions;
+    private readonly string[] _narakReactions;
     private readonly string[] gameExecutables;
     private readonly bool hasOpening;
     private readonly ChatTempo tempo;
@@ -132,12 +138,13 @@ internal sealed class ChatSimulation
     public string[] StyleSamples { get; }
 
     private ChatSimulation(Viewer[] viewers, MessageGroups messages, string[] gameExecutables,
-        GeminiSituation[] geminiSituations, ChatTempo tempo, string[] reactions, bool usesGeminiReactions,
-        string[] styleSamples)
+        GeminiSituation[] geminiSituations, ChatTempo tempo, string[] reactions, string[] narakReactions,
+        bool usesGeminiReactions, string[] styleSamples)
     {
         this.viewers = viewers;
         this.messages = messages;
         this.reactions = reactions;
+        _narakReactions = narakReactions;
         this.gameExecutables = gameExecutables;
         this.tempo = tempo;
         GeminiSituations = geminiSituations;
@@ -198,8 +205,14 @@ internal sealed class ChatSimulation
         GeminiSituation[] moods = text.reactions?.GetChoices() ?? Array.Empty<GeminiSituation>();
         GeminiSituation[] scenes = moods.Length > 0 ? moods : text.geminiSituations ?? Array.Empty<GeminiSituation>();
         var reactionMessages = new List<string>();
+        string[] narakReactions = Array.Empty<string>();
         foreach (GeminiSituation mood in moods)
-            reactionMessages.AddRange(mood.messages);
+        {
+            if (mood.id == NarakReactionId)
+                narakReactions = mood.messages;
+            else
+                reactionMessages.AddRange(mood.messages);
+        }
         ids.Clear();
         foreach (GeminiSituation scene in scenes)
         {
@@ -217,7 +230,7 @@ internal sealed class ChatSimulation
         var tempo = new ChatTempo(quietSeconds, burstSeconds, gaps.y, gaps.x);
         string[] styleSamples = BuildStyleSamples(shared, moods);
         return new ChatSimulation(viewers.ToArray(), shared, games, scenes, tempo,
-            CleanMessages(reactionMessages.ToArray()), moods.Length > 0, styleSamples);
+            CleanMessages(reactionMessages.ToArray()), narakReactions, moods.Length > 0, styleSamples);
     }
 
     public void Start(double now, float multiplier)
@@ -317,12 +330,20 @@ internal sealed class ChatSimulation
             return false;
 
         bool hasScores = assessment?.HasScores == true;
-        if (usesCommonPool && reactions.Length > 0 && (hasScores || situation is Situation.Idle or Situation.Playing))
+        if (usesCommonPool && (reactions.Length > 0 || _narakReactions.Length > 0)
+            && (hasScores || situation is Situation.Idle or Situation.Playing))
         {
             float strength = hasScores ? assessment.Strength : 1f;
             float reactionChance = .72f * strength * Mathf.InverseLerp(.55f, .9f, tempo.Activity);
             if (reactionChance > 0f && Random.value < reactionChance)
-                candidates = hasScores ? assessment.PickReaction() : reactions;
+            {
+                if (hasScores)
+                    candidates = assessment.PickReaction();
+                else if (_narakReactions.Length > 0 && Random.value < FallbackNarakChance)
+                    candidates = _narakReactions;
+                else if (reactions.Length > 0)
+                    candidates = reactions;
+            }
         }
 
         int previous = Array.IndexOf(candidates, sender.PreviousMessage);

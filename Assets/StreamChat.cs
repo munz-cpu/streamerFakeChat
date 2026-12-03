@@ -24,6 +24,7 @@ public sealed class StreamChat : MonoBehaviour
     [SerializeField] private Text controls;
     [SerializeField] private ChatActivityGraph activityGraph;
     [SerializeField] private ChatEmotionGraph emotionGraph;
+    [SerializeField] private Button _aiPowerButton;
     [SerializeField] private Button[] aiScreenSourceButtons = Array.Empty<Button>();
     [SerializeField] private Button[] aiCostProfileButtons = Array.Empty<Button>();
 
@@ -154,7 +155,8 @@ public sealed class StreamChat : MonoBehaviour
         CreateDonationHeader();
         chatAtBottom = PlayerPrefs.GetInt(ChatAtBottomPreference, 0) == 1;
         savedSettings = CaptureSettings();
-        if (PlayerPrefs.HasKey(OverlaySettingsPreference))
+        bool hasStoredSettings = PlayerPrefs.HasKey(OverlaySettingsPreference);
+        if (hasStoredSettings)
         {
             savedSettings = JsonUtility.FromJson<OverlaySettings>(PlayerPrefs.GetString(OverlaySettingsPreference));
             ApplySettings(savedSettings);
@@ -183,11 +185,12 @@ public sealed class StreamChat : MonoBehaviour
         aiAnalysis.SetScreenSources(aiScreenSources);
         aiAnalysis.SetCostProfile(aiCostProfile);
         aiAnalysis.Restore(aiProvider, aiBaseUrl, aiModel, aiChatMode, aiSampleIntervalSeconds,
-            savedSettings.HasAiSettings && aiEnabled);
+            hasStoredSettings && savedSettings.HasAiSettings ? aiEnabled : null);
         aiEnabled = aiAnalysis.IsEnabled;
         var aiCallbacks = new AiSettingsCallbacks
         {
             OpenAiSettings = OpenAiSettingsForm,
+            ToggleAiApi = ToggleAiApi,
             StepProvider = StepAiProvider,
             SaveAndConnect = SaveAndConnectAi,
             DisableAndClearKey = DisableAndClearAiKey,
@@ -201,7 +204,7 @@ public sealed class StreamChat : MonoBehaviour
         settingsMenu = new StreamSettingsMenu(controls.font, ToggleLive, Application.Quit, ToggleChatPosition,
             ToggleBackground, ChangeTextColor, ChangeFontSize, ChangeUiScale, ChangeDonationScale, ChangeChatActivity,
             EditChatArea, ReloadChat, TestDonation, SaveChatArea, CancelChatArea, ReturnToSettings, EditDonationPosition,
-            SaveDonationPosition, CloseDonationEditor, aiCallbacks, aiScreenSourceButtons, aiCostProfileButtons,
+            SaveDonationPosition, CloseDonationEditor, aiCallbacks, _aiPowerButton, aiScreenSourceButtons, aiCostProfileButtons,
             ChangeChatTextStyle, ToggleChatDebug);
         ApplyUiScale();
         ReloadChat();
@@ -220,10 +223,7 @@ public sealed class StreamChat : MonoBehaviour
         double now = Time.unscaledTimeAsDouble;
         AiAssessment visualAssessment = aiAnalysis.Tick(isLive ? simulation : null, chatDebugEnabled);
         if (settingsMenu.IsEditingAi)
-        {
-            settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-                aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
-        }
+            RefreshAiLiveState();
         if (isLive)
         {
             chatTime += Time.unscaledDeltaTime;
@@ -671,8 +671,19 @@ public sealed class StreamChat : MonoBehaviour
         settingsMenu.LoadAiProviderForm(aiProvider, baseUrl, model, AiKeyStore.HasKey(aiProvider));
         settingsMenu.UpdateAiScreenSources(aiScreenSources);
         settingsMenu.UpdateAiCostProfile(aiCostProfile);
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-            aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
+        RefreshAiLiveState();
+    }
+
+    private void ToggleAiApi()
+    {
+        if (aiEnabled)
+            aiAnalysis.Disable();
+        else
+            aiAnalysis.Restore(aiProvider, aiBaseUrl, aiModel, aiChatMode, aiSampleIntervalSeconds, true);
+
+        aiEnabled = aiAnalysis.IsEnabled;
+        SaveSettings();
+        RefreshAiLiveState();
     }
 
     private void StepAiProvider(AiProviderKind currentProvider, string currentBaseUrl, string currentModel, int direction)
@@ -697,8 +708,7 @@ public sealed class StreamChat : MonoBehaviour
             StoreAiProviderEntry(provider, resolvedBaseUrl, resolvedModel);
             SaveSettings();
         }
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-            aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
+        RefreshAiLiveState();
         return (ok, resolvedBaseUrl, resolvedModel);
     }
 
@@ -707,8 +717,7 @@ public sealed class StreamChat : MonoBehaviour
         bool cleared = aiAnalysis.DisableAndClearKey(provider);
         aiEnabled = false;
         SaveSettings();
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-            aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
+        RefreshAiLiveState();
         return cleared;
     }
 
@@ -721,8 +730,7 @@ public sealed class StreamChat : MonoBehaviour
         aiChatMode = clamped;
         aiAnalysis.SetChatMode(aiChatMode);
         SaveSettings();
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-            aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
+        RefreshAiLiveState();
     }
 
     private void ToggleAiScreenSource(AiScreenSource source)
@@ -743,8 +751,7 @@ public sealed class StreamChat : MonoBehaviour
         aiAnalysis.SetCostProfile(aiCostProfile);
         SaveSettings();
         settingsMenu.UpdateAiCostProfile(aiCostProfile);
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
-            aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
+        RefreshAiLiveState();
     }
 
     private void StepAiSampleInterval(int direction)
@@ -756,7 +763,12 @@ public sealed class StreamChat : MonoBehaviour
         aiSampleIntervalSeconds = next;
         aiAnalysis.SetSampleInterval(aiSampleIntervalSeconds);
         SaveSettings();
-        settingsMenu.UpdateAiLiveState(aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
+        RefreshAiLiveState();
+    }
+
+    private void RefreshAiLiveState()
+    {
+        settingsMenu.UpdateAiLiveState(aiEnabled, aiAnalysis.IsConnected, aiChatMode, aiSampleIntervalSeconds,
             aiAnalysis.ConnectionStatus, aiAnalysis.Status, aiAnalysis.FormatCostSummary());
     }
 

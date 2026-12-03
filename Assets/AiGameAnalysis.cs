@@ -38,6 +38,7 @@ internal sealed class AiGameAnalysis
         public int awe = -1;
         public int sadness = -1;
         public int disappointment = -1;
+        public int narak = -1;
     }
 
     [Serializable] private sealed class EmotionScore
@@ -123,7 +124,7 @@ internal sealed class AiGameAnalysis
     }
 
     public void Restore(AiProviderKind provider, string baseUrl, string model, AiChatMode chatMode,
-        int sampleIntervalSeconds, bool shouldConnect)
+        int sampleIntervalSeconds, bool? shouldConnect)
     {
         Provider = AiProviderConfig.ClampProvider(provider);
         ChatMode = AiProviderConfig.ClampChatMode(chatMode);
@@ -132,6 +133,12 @@ internal sealed class AiGameAnalysis
         AiProviderPreset preset = AiProviderConfig.GetPreset(Provider);
         BaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? preset.DefaultBaseUrl : baseUrl.Trim();
         Model = string.IsNullOrWhiteSpace(model) ? preset.DefaultModel : model.Trim();
+
+        if (shouldConnect == false)
+        {
+            Disable();
+            return;
+        }
 
         if (!AiKeyStore.TryLoad(Provider, out string savedKey))
         {
@@ -149,14 +156,11 @@ internal sealed class AiGameAnalysis
             return;
         }
 
-        bool canConnect = shouldConnect
-            ? (!preset.RequiresApiKey || normalizedKey != null)
-            : (normalizedKey != null);
-        if (!canConnect)
+        if (normalizedKey == null && (shouldConnect == null || preset.RequiresApiKey))
         {
             IsEnabled = false;
             IsConnected = false;
-            ConnectionStatus = "AI API 꺼짐";
+            ConnectionStatus = shouldConnect == true ? $"{preset.DisplayName} API 키를 입력하세요." : "AI API 꺼짐";
             return;
         }
 
@@ -243,7 +247,7 @@ internal sealed class AiGameAnalysis
     public bool DisableAndClearKey(AiProviderKind provider)
     {
         provider = AiProviderConfig.ClampProvider(provider);
-        Deactivate();
+        Disable();
 
         if (!AiKeyStore.TryRemove(provider))
         {
@@ -251,7 +255,6 @@ internal sealed class AiGameAnalysis
             return false;
         }
 
-        ConnectionStatus = "AI API 꺼짐";
         return true;
     }
 
@@ -471,7 +474,7 @@ internal sealed class AiGameAnalysis
         owner.StartCoroutine(CheckConnectionRoutine(Provider, BaseUrl, Model, isLocalHttp, apiKey));
     }
 
-    private void Deactivate()
+    public void Disable()
     {
         apiKey = null;
         IsEnabled = false;
@@ -481,6 +484,8 @@ internal sealed class AiGameAnalysis
         recentGenerated.Clear();
         ResetAnalysisState();
         CancelConnectionCheck();
+        CancelModelFetch();
+        ConnectionStatus = "AI API 꺼짐";
         Status = string.Empty;
     }
 
@@ -1378,6 +1383,7 @@ internal sealed class AiGameAnalysis
                 "awe" => compact.awe,
                 "sadness" => compact.sadness,
                 "disappointment" => compact.disappointment,
+                "narak" => compact.narak,
                 _ => -1
             };
             if (score is < 0 or > 100)
@@ -1393,7 +1399,7 @@ internal sealed class AiGameAnalysis
             return false;
         foreach (string id in ids)
         {
-            if (id is not ("mocking" or "awe" or "sadness" or "disappointment"))
+            if (id is not ("mocking" or "awe" or "sadness" or "disappointment" or "narak"))
                 return false;
         }
         return true;

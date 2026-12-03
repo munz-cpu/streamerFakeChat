@@ -8,6 +8,7 @@ using UnityEngine.UI;
 internal sealed class AiSettingsCallbacks
 {
     public Action OpenAiSettings;
+    public Action ToggleAiApi;
     public Action<AiProviderKind, string, string, int> StepProvider;
     public Func<AiProviderKind, string, string, string, (bool ok, string baseUrl, string model)> SaveAndConnect;
     public Func<AiProviderKind, bool> DisableAndClearKey;
@@ -53,6 +54,7 @@ internal sealed class StreamSettingsMenu
     private readonly Text[] chatTextValues = new Text[5];
     private readonly AiSettingsCallbacks aiCallbacks;
     private readonly Text aiPrivacyNotice;
+    private readonly Text _aiPowerLabel;
     private readonly Text aiProviderLabel;
     private readonly InputField aiBaseUrlInput;
     private readonly InputField aiModelInput;
@@ -129,7 +131,8 @@ internal sealed class StreamSettingsMenu
         Action changeColor, Action<int> changeSize, Action<int> changeUiScale, Action<int> changeDonationScale,
         Action<ChatActivity> changeActivity, Action editPosition, Action reload, Action testDonation,
         Action<Rect> savePosition, Action cancelPosition, Action back, Action editDonation,
-        Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks, Button[] aiScreenSourceButtons,
+        Action<Vector2> saveDonation, Action cancelDonation, AiSettingsCallbacks aiCallbacks, Button aiPowerButton,
+        Button[] aiScreenSourceButtons,
         Button[] aiCostProfileButtons, Action<ChatTextOption, int> changeChatTextStyle, Action toggleDebug)
     {
         this.font = font;
@@ -213,12 +216,14 @@ internal sealed class StreamSettingsMenu
         SetChatTextEditing(false);
 
         bool hasCostProfileRow = HasAnyButton(aiCostProfileButtons);
-        aiRows = hasCostProfileRow ? BaseAiRows + 1 : BaseAiRows;
-        int actionRow = hasCostProfileRow ? 9 : 8;
-        int statusRow = hasCostProfileRow ? 10 : 9;
+        int powerRow = hasCostProfileRow ? 9 : 8;
+        int powerRows = aiPowerButton != null ? 1 : 0;
+        aiRows = BaseAiRows + (hasCostProfileRow ? 1 : 0) + powerRows;
+        int actionRow = powerRow + powerRows;
+        int statusRow = actionRow + 1;
 
         aiPanel = CreateRect(canvas.transform, "AI Settings", center, center);
-        aiPanel.sizeDelta = AiPanelSize + Vector2.up * (hasCostProfileRow ? 64f : 32f);
+        aiPanel.sizeDelta = AiPanelSize + Vector2.up * ((hasCostProfileRow ? 64f : 32f) + 32f * powerRows);
         AddSurface(aiPanel, Color.white, 1f);
 
         aiPrivacyNotice = CreateText(CreateCell(aiPanel, "Upload Notice", 0, aiRows, 0f, 1f),
@@ -257,6 +262,24 @@ internal sealed class StreamSettingsMenu
         BindAiScreenSourceButtons(aiScreenSourceButtons);
         if (hasCostProfileRow)
             BindAiCostProfileButtons(aiCostProfileButtons);
+
+        if (aiPowerButton != null)
+        {
+            var rect = (RectTransform)aiPowerButton.transform;
+            rect.SetParent(aiPanel, false);
+            SetCellLayout(rect, powerRow, 1, aiRows, 0f, 1f);
+            aiPowerButton.image.sprite = roundedSurface;
+            aiPowerButton.image.type = Image.Type.Sliced;
+            aiPowerButton.image.pixelsPerUnitMultiplier = 2f;
+            _aiPowerLabel = aiPowerButton.GetComponentInChildren<Text>(true);
+            aiPowerButton.onClick.AddListener(() =>
+            {
+                aiInlineNotice = null;
+                aiCallbacks?.ToggleAiApi?.Invoke();
+                RefreshAiStatusText();
+            });
+            aiPowerButton.gameObject.SetActive(true);
+        }
 
         CreateButton(CreateCell(aiPanel, "Connect", actionRow, aiRows, 0f, .36f), "저장 및 연결", () =>
         {
@@ -489,9 +512,19 @@ internal sealed class StreamSettingsMenu
         }
     }
 
-    public void UpdateAiLiveState(bool connected, AiChatMode chatMode, int sampleIntervalSeconds,
+    public void UpdateAiLiveState(bool enabled, bool connected, AiChatMode chatMode, int sampleIntervalSeconds,
         string connection, string analysis, string costSummary)
     {
+        if (_aiPowerLabel != null)
+        {
+            string powerText = enabled ? "AI API · 켜짐 (끄기)" : "AI API · 꺼짐 (켜기)";
+            if (_aiPowerLabel.text != powerText)
+            {
+                _aiPowerLabel.text = powerText;
+                SetActivitySelected(_aiPowerLabel, enabled);
+            }
+        }
+
         bool modeChanged = aiConnected != connected || aiChatMode != chatMode;
         if (aiConnected != connected && connected)
             aiInlineNotice = null;
